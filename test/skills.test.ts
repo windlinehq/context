@@ -111,3 +111,19 @@ test("a SKILL.md symlink cannot turn another workspace file into a skill body", 
   await symlink("../../outside.md", join(dir, "SKILL.md"));
   expect(await listSkills("", { workspaceDir }, { skillDirs: ["extra"] })).toEqual([]);
 });
+
+test("pulls fresh metadata across stream chunks and loads the body only on request", async () => {
+  const workspaceDir = await temporaryDirectory();
+  const dir = join(workspaceDir, "skills", "notes");
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, "SKILL.md");
+  const header = "\uFEFF---\r\n# " + "x".repeat(5000) + "\r\ndescription: Short summary\r\n---\r\n";
+  const body = "full instructions\n".repeat(4000);
+  await writeFile(path, header + body);
+  const [summary] = await listSkills("", { workspaceDir }, {});
+  expect(summary).toEqual({ name: "notes", description: "Short summary", source: "workspace", path });
+  const skill = await readSkill("", { workspaceDir, name: "notes" }, {});
+  expect(skill.value).toMatchObject({ body });
+  await writeFile(path, "---\ndescription: Edited\n---\nNew body");
+  expect((await listSkills("", { workspaceDir }, {}))[0].description).toBe("Edited");
+});

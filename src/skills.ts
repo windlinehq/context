@@ -1,3 +1,5 @@
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type {
   ListSkillsInput,
@@ -59,7 +61,7 @@ export async function readSkill(
 
   const raw = await readConfinedFile(skill.skillDir, skill.skillFile);
   if (!raw) throw new Error(`Skill file not found: ${input.name}`);
-  const parsed = parseSkillFile(raw);
+  const parsed = parseMarkdownFrontmatter(raw.toString("utf8"));
   const bundledFiles = (await listConfinedFiles(skill.skillDir))
     .map((pathname) => relative(skill.skillDir, pathname).split(sep).join("/"))
     .filter((pathname) => pathname !== "SKILL.md")
@@ -122,22 +124,14 @@ async function makeSkill(
   skillFile: string,
   source: "workspace" | "home",
 ): Promise<DiscoveredSkill | null> {
-  const raw = await readConfinedFile(skillDir, skillFile);
-  if (!raw) return null;
-
-  let parsed: ReturnType<typeof parseMarkdownFrontmatter>;
-  try {
-    parsed = parseMarkdownFrontmatter(raw.toString("utf8"));
-  } catch {
-    return null;
-  }
-
-  const declaredName = parsed.metadata.name;
+  const metadata = await skillMetadata(skillFile);
+  if (!metadata) return null;
+  const declaredName = metadata.name;
   const name = typeof declaredName === "string" && declaredName.trim().length > 0
     ? declaredName.trim()
     : basename(skillDir);
-  const description = typeof parsed.metadata.description === "string"
-    ? parsed.metadata.description.trim()
+  const description = typeof metadata.description === "string"
+    ? metadata.description.trim()
     : "";
   if (name.length === 0) return null;
 
@@ -148,14 +142,28 @@ async function makeSkill(
   };
 }
 
-function parseSkillFile(raw: Buffer): { body: string } {
-  const text = raw.toString("utf8");
+// Prompt pulls need the index only. Stop after the closing frontmatter
+// delimiter so large skill bodies are read in full only on direct requests.
+async function skillMetadata(path: string): Promise<Record<string, unknown> | null> {
+  const stream = createReadStream(path, { highWaterMark: 4096 });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const header: string[] = [];
   try {
-    return parseMarkdownFrontmatter(text);
-  } catch {
-    // A malformed frontmatter block is left in the returned body instead of
-    // hiding the skill instructions or making the skill unreadable.
-    return { body: text };
+    for await (const line of lines) {
+      if (!header.length && !/^\uFEFF?---$/.test(line)) return {};
+      header.push(line);
+      if (header.length > 1 && /^(?:---|\.\.\.)[ \t]*$/.test(line)) {
+        try {
+          return parseMarkdownFrontmatter(header.join("\n")).metadata;
+        } catch {
+          return null;
+        }
+      }
+    }
+    return {};
+  } finally {
+    lines.close();
+    stream.destroy();
   }
 }
 
