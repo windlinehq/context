@@ -102,3 +102,12 @@ describe("skills", () => {
     expect(await listSkills("", { workspaceDir }, {})).toEqual([]);
   });
 });
+
+test("a SKILL.md symlink cannot turn another workspace file into a skill body", async () => {
+  const workspaceDir = await temporaryDirectory();
+  const dir = join(workspaceDir, "extra", "test");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(workspaceDir, "outside.md"), "private");
+  await symlink("../../outside.md", join(dir, "SKILL.md"));
+  expect(await listSkills("", { workspaceDir }, { skillDirs: ["extra"] })).toEqual([]);
+});

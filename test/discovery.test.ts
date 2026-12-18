@@ -17,7 +17,7 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 describe("instructions", () => {
-  test("includes persona, recursively discovers defaults, and deduplicates exact bytes", async () => {
+  test("includes persona, respects explicit recursive globs, and deduplicates exact bytes", async () => {
     const root = await temporaryDirectory();
     const dataDir = join(root, "data");
     const workspaceDir = join(root, "workspace");
@@ -28,7 +28,8 @@ describe("instructions", () => {
     await writeFile(join(workspaceDir, "AGENTS.md"), sameBytes);
     await writeFile(join(workspaceDir, "src", "nested", "CLAUDE.md"), "nested instructions\n");
 
-    const result = await instructions(dataDir, { workspaceDir }, {});
+    expect(await instructions(dataDir, { workspaceDir }, {})).toHaveLength(1);
+    const result = await instructions(dataDir, { workspaceDir }, { instructionGlobs: ["AGENTS.md", "**/CLAUDE.md"] });
     expect(result.map(({ scope, path }) => [scope, path])).toEqual([
       ["user", resolve(dataDir, "persona.md")],
       ["project", resolve(workspaceDir, "src/nested/CLAUDE.md")],
@@ -98,4 +99,17 @@ describe("instructions", () => {
 
     expect(await instructions("", { workspaceDir }, {})).toEqual([]);
   });
+});
+
+test("BOM and newline differences survive dedupe, including through internal symlinks", async () => {
+  const workspaceDir = await temporaryDirectory();
+  await writeFile(join(workspaceDir, "original"), "rule\n");
+  await symlink("original", join(workspaceDir, "AGENTS.md"));
+  await writeFile(join(workspaceDir, "copy.md"), "rule\n");
+  await writeFile(join(workspaceDir, "crlf.md"), "rule\r\n");
+  await writeFile(join(workspaceDir, "marked.md"), "\uFEFFrule\n");
+  await symlink(".", join(workspaceDir, "loop"));
+  const files = await instructions("", { workspaceDir }, { instructionGlobs: ["**/*.md"] });
+  expect(files.map(file => file.content)).toEqual(["rule\n", "rule\r\n", "\uFEFFrule\n"]);
+  expect(files[0].path).toBe(join(workspaceDir, "original"));
 });

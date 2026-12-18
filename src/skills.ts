@@ -22,7 +22,6 @@ interface DiscoveredSkill {
   summary: SkillSummary;
   skillDir: string;
   skillFile: string;
-  root: string;
 }
 
 const DEFAULT_WORKSPACE_SKILL_DIRS = ["skills"];
@@ -58,7 +57,7 @@ export async function readSkill(
     };
   }
 
-  const raw = await readConfinedFile(skill.root, skill.skillFile);
+  const raw = await readConfinedFile(skill.skillDir, skill.skillFile);
   if (!raw) throw new Error(`Skill file not found: ${input.name}`);
   const parsed = parseSkillFile(raw);
   const bundledFiles = (await listConfinedFiles(skill.skillDir))
@@ -83,32 +82,22 @@ async function discoverSkills(
   const candidates: DiscoveredSkill[] = [];
   const workspaceRoot = workspaceDir.length === 0 ? null : await existingDirectory(workspaceDir);
 
-  if (workspaceRoot) {
-    const directories = [...new Set([...DEFAULT_WORKSPACE_SKILL_DIRS, ...(config.skillDirs ?? [])])];
-    for (const configuredDir of directories) {
-      const skillsDir = await resolveDirectory(workspaceRoot, configuredDir);
+  const dataRoot = await existingDirectory(dataDir);
+  const locations = [
+    { root: workspaceRoot, dirs: [...DEFAULT_WORKSPACE_SKILL_DIRS, ...(config.skillDirs ?? [])], source: "workspace" },
+    { root: dataRoot, dirs: ["skills"], source: "home" },
+  ] as const;
+  for (const { root, dirs, source } of locations) {
+    if (!root) continue;
+    for (const configuredDir of new Set<string>(dirs)) {
+      const skillsDir = await resolveDirectory(root, configuredDir);
       if (!skillsDir) continue;
       for (const candidatePath of await scanGlob(skillsDir, "*/SKILL.md")) {
-        const skillFile = await confinedPath(workspaceRoot, candidatePath);
+        const skillDir = await confinedPath(skillsDir, dirname(candidatePath), "directory");
+        if (!skillDir || skillDir === skillsDir) continue;
+        const skillFile = await confinedPath(skillDir, resolve(skillDir, "SKILL.md"));
         if (!skillFile) continue;
-        const skillDir = await confinedPath(workspaceRoot, dirname(candidatePath), "directory");
-        if (!skillDir) continue;
-        const candidate = await makeSkill(workspaceRoot, skillDir, skillFile, "workspace");
-        if (candidate) candidates.push(candidate);
-      }
-    }
-  }
-
-  const dataRoot = await existingDirectory(dataDir);
-  if (dataRoot) {
-    const skillsDir = await resolveDirectory(dataRoot, "skills");
-    if (skillsDir) {
-      for (const candidatePath of await scanGlob(skillsDir, "*/SKILL.md")) {
-        const skillFile = await confinedPath(dataRoot, candidatePath);
-        if (!skillFile) continue;
-        const skillDir = await confinedPath(dataRoot, dirname(candidatePath), "directory");
-        if (!skillDir) continue;
-        const candidate = await makeSkill(dataRoot, skillDir, skillFile, "home");
+        const candidate = await makeSkill(skillDir, skillFile, source);
         if (candidate) candidates.push(candidate);
       }
     }
@@ -125,16 +114,15 @@ async function discoverSkills(
   for (const candidate of candidates) {
     if (!selected.has(candidate.summary.name)) selected.set(candidate.summary.name, candidate);
   }
-  return [...selected.values()].sort((a, b) => compareText(a.summary.name, b.summary.name));
+  return [...selected.values()];
 }
 
 async function makeSkill(
-  root: string,
   skillDir: string,
   skillFile: string,
   source: "workspace" | "home",
 ): Promise<DiscoveredSkill | null> {
-  const raw = await readConfinedFile(root, skillFile);
+  const raw = await readConfinedFile(skillDir, skillFile);
   if (!raw) return null;
 
   let parsed: ReturnType<typeof parseMarkdownFrontmatter>;
@@ -157,7 +145,6 @@ async function makeSkill(
     summary: { name, description, source, path: skillFile },
     skillDir,
     skillFile,
-    root,
   };
 }
 
@@ -197,7 +184,7 @@ function bundledFile(file: string, raw: Buffer): SkillBundledFile {
 
 function decodeUtf8(raw: Buffer): string | null {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
   } catch {
     return null;
   }

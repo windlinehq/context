@@ -44,12 +44,16 @@ export async function readConfinedFile(root: string, pathname: string): Promise<
 }
 
 export async function scanGlob(root: string, pattern: string): Promise<string[]> {
+  if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes("..")) {
+    throw new Error("Instruction patterns must be relative to the workspace.");
+  }
   const paths: string[] = [];
   for await (const pathname of new Bun.Glob(pattern).scan({
     cwd: root,
     dot: true,
-    followSymlinks: true,
-    onlyFiles: true,
+    // Include symlink entries for canonical checks, never recurse through a directory link.
+    followSymlinks: false,
+    onlyFiles: false,
   })) {
     paths.push(resolve(root, pathname));
   }

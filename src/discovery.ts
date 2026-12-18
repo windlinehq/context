@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { InstructionFileInfo, ListInstructionFilesInput } from "@windline/sdk";
+import { DEFAULT_INSTRUCTION_GLOBS, type InstructionFileInfo, type ListInstructionFilesInput } from "@windline/sdk";
 import {
   confinedPath,
   existingDirectory,
@@ -10,7 +10,6 @@ import {
   scanGlob,
 } from "./files.js";
 
-const DEFAULT_INSTRUCTION_GLOBS = ["AGENTS.md", "CLAUDE.md"];
 const DEFAULT_RULE_DIRS = [".windline/rules", ".claude/rules"];
 
 export interface DiscoveryConfig {
@@ -25,13 +24,20 @@ export async function instructions(
   input: ListInstructionFilesInput & { projectId?: string },
   config: DiscoveryConfig,
 ): Promise<Array<InstructionFileInfo & { content: string }>> {
-  const found: Array<InstructionFileInfo & { content: string; raw: Buffer }> = [];
+  const found: Array<InstructionFileInfo & { content: string }> = [];
+  const seen = new Set<string>();
+  function include(path: string, scope: InstructionFileInfo["scope"], raw: Buffer) {
+    const digest = createHash("sha256").update(raw).digest("hex");
+    if (seen.has(digest)) return;
+    seen.add(digest);
+    found.push({ path, scope, bytes: raw.length, content: raw.toString("utf8") });
+  }
   const dataRoot = await existingDirectory(dataDir);
   if (dataRoot) {
     const personaPath = await confinedPath(dataRoot, resolve(dataRoot, "persona.md"));
     if (personaPath) {
       const raw = await readConfinedFile(dataRoot, personaPath);
-      if (raw) found.push(instructionResult(personaPath, "user", raw));
+      if (raw) include(personaPath, "user", raw);
     }
   }
 
@@ -39,14 +45,12 @@ export async function instructions(
   const workspaceRoot = input.workspaceDir.length === 0
     ? null
     : await existingDirectory(input.workspaceDir);
-  if (!workspaceRoot) return dedupeByBytes(found);
+  if (!workspaceRoot) return found;
 
   const globs = selectInstructionGlobs(input, config, workspaceRoot);
   const instructionPaths = new Set<string>();
-  for (const configuredPattern of globs) {
-    const pattern = configuredPattern.includes("/") || configuredPattern.includes("\\")
-      ? configuredPattern
-      : `**/${configuredPattern}`;
+  // Keep patterns relative to the workspace. Recursion is opt-in with **.
+  for (const pattern of globs) {
     for (const pathname of await scanGlob(workspaceRoot, pattern)) instructionPaths.add(pathname);
   }
 
@@ -55,7 +59,7 @@ export async function instructions(
     const canonical = await confinedPath(workspaceRoot, pathname);
     if (!canonical) continue;
     const raw = await readConfinedFile(workspaceRoot, canonical);
-    if (raw) found.push(instructionResult(canonical, "project", raw));
+    if (raw) include(canonical, "project", raw);
   }
 
   const ruleDirs = config.ruleDirs ?? DEFAULT_RULE_DIRS;
@@ -79,48 +83,17 @@ export async function instructions(
       continue;
     }
     if (!matchesActivePaths(metadata.paths, input.activePaths, workspaceRoot, input.workspaceDir)) continue;
-    found.push(instructionResult(canonical, "rule", raw));
+    include(canonical, "rule", raw);
   }
 
-  return dedupeByBytes(found);
-}
-
-function instructionResult(
-  pathname: string,
-  scope: InstructionFileInfo["scope"],
-  raw: Buffer,
-): Array<InstructionFileInfo & { content: string; raw: Buffer }>[number] {
-  return {
-    path: pathname,
-    scope,
-    bytes: raw.byteLength,
-    content: raw.toString("utf8"),
-    raw,
-  };
-}
-
-function dedupeByBytes(
-  files: Array<InstructionFileInfo & { content: string; raw: Buffer }>,
-): Array<InstructionFileInfo & { content: string }> {
-  const seen = new Set<string>();
-  const result: Array<InstructionFileInfo & { content: string }> = [];
-  for (const file of files) {
-    const digest = createHash("sha256").update(file.raw).digest("hex");
-    // The raw-byte check keeps deduplication exact even if a digest collision occurs.
-    const key = `${digest}:${file.raw.toString("base64")}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const { raw: _raw, ...info } = file;
-    result.push(info);
-  }
-  return result;
+  return found;
 }
 
 function selectInstructionGlobs(
   input: ListInstructionFilesInput & { projectId?: string },
   config: DiscoveryConfig,
   workspaceRoot: string,
-): string[] {
+): readonly string[] {
   const overrides = config.projectInstructionGlobs;
   if (input.projectId !== undefined && overrides?.[input.projectId] !== undefined) {
     return overrides[input.projectId]!;
