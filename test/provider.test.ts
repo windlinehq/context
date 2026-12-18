@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { isContextBudgetError, type BuiltPrompt, type MessageDecoratorMetadata } from "@windline/sdk";
+import { provision, withRuntime } from "./runtime.js";
+
+const request = { sessionId: "s", projectId: "project", ownerUserId: "owner", workspaceDir: "" };
+const message: MessageDecoratorMetadata = { timestamp: "2026-01-01T00:00:00Z", role: "user", caller: "plugin:author", meta: { from: "private-value" } };
+
+test("checks all 17 methods against the stamped principal before reading arguments", () =>
+  withRuntime(async ({ core, consumer, events }) => {
+    const { call } = consumer.scope("context@1");
+    for (const [permission, methods] of Object.entries({
+      "context.prompt.read": ["buildSystemPrompt", "listEntries", "listDecorators", "listTransformRules",
+        "estimateTokens", "computeBudget", "getCompactionPrompt", "decorateMessage", "listInstructionFiles"],
+      "context.skills.read": ["readSkill", "listSkills"],
+      "context.entries.write": ["addEntry", "removeEntry"],
+      "context.decorators.write": ["addDecorator", "removeDecorator"],
+      "context.transforms.write": ["addTransformRule", "removeTransformRule"],
+    })) {
+      for (const method of methods) {
+        await expect(call(method, { caller: "plugin:test-writer" })).rejects.toThrow(permission);
+      }
+    }
+    expect(events).toEqual([]);
+    provision(core, consumer.name, "context.prompt.read");
+    expect(await call("estimateTokens", "12345")).toBe(2);
+    await expect(call("listSkills", request)).rejects.toThrow("context.skills.read");
+    await expect(call("addEntry", {})).rejects.toThrow("context.entries.write");
+  }));
+
+test("keeps private results, errors, skill files and external headers out of hooks", () =>
+  withRuntime(async ({ core, consumer, writer, events, home }) => {
+    provision(core, consumer.name, "context.prompt.read", "context.skills.read");
+    provision(core, writer.name, "context.entries.write", "context.decorators.write", "context.transforms.write");
+    const { call } = consumer.scope("context@1");
+    const register = writer.scope("context@1").call;
+    await register("addEntry", { id: "entry", priority: 20, content: "private-entry" });
+    await register("addTransformRule", { id: "filter", pattern: "private-pattern", replace: "private-replace" });
+    let seen: MessageDecoratorMetadata | undefined;
+    await register("addDecorator", {
+      id: "author", priority: 1, decorate(meta: MessageDecoratorMetadata) {
+        seen = meta;
+        return "private-decoration";
+      },
+    });
+    expect(await call("decorateMessage", { ...message, body: "private-body" })).toEqual(["private-decoration"]);
+    expect(seen).toEqual(message);
+    const dir = join(home, "skills", "example");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), "---\nname: example\ndescription: Example skill\n---\nprivate-skill");
+    await writeFile(join(dir, "note.txt"), "private-note");
+    await writeFile(join(home, "AGENTS.md"), "private-file");
+    const skill = { workspaceDir: home, name: "example" };
+    expect(await call("readSkill", skill)).toMatchObject({ body: expect.stringContaining("private-skill") });
+    expect(await call("readSkill", { ...skill, file: "note.txt" })).toMatchObject({ content: "private-note" });
+    const prompt = await call("buildSystemPrompt", { ...request, workspaceDir: home }) as BuiltPrompt;
+    expect(prompt.rendered).toContain("private-file");
+    expect(prompt.rendered).toContain("private-entry");
+    expect(prompt.rendered).toContain("Example skill");
+    expect(prompt.rendered).not.toContain("private-skill");
+    expect(events.at(-1)?.result).toMatchObject({ sectionCount: prompt.sections.length, loadedFileCount: 1 });
+    await register("addEntry", { id: "failure", priority: 1, render() { throw new Error("private-error"); } });
+    await expect(call("buildSystemPrompt", request)).rejects.toThrow("private-error");
+    expect(events.at(-1)?.runError).toBe("Context BuildPrompt failed.");
+    expect(JSON.stringify(events)).not.toContain("private-");
+    expect(new Set(events.map(end => end.envelope.event)).size).toBe(6);
+  }));
+
+test("only the completion reserve is editable and cancellation blocks private work", () =>
+  withRuntime(async ({ core, consumer, policy, events }) => {
+    provision(core, consumer.name, "context.*");
+    const { call } = consumer.scope("context@1");
+    policy.cancel = "EntryAdd";
+    await expect(call("addEntry", { id: "entry", priority: 1, content: "hello" })).rejects.toThrow("cancelled");
+    expect(await call("listEntries")).toEqual([]);
+    policy.cancel = "TransformRuleAdd";
+    await expect(call("addTransformRule", { id: "test", pattern: "a", replace: "z" })).rejects.toThrow("cancelled");
+    expect(await call("listTransformRules")).toEqual({ version: 0, rules: [] });
+    policy.cancel = "SkillRead";
+    await expect(call("readSkill", { workspaceDir: "", name: "missing" })).rejects.toThrow("cancelled");
+    policy.cancel = "DecorateMessage";
+    await call("addDecorator", { id: "stop", priority: 1, decorate() { throw new Error("called"); } });
+    expect(await call("decorateMessage", message)).toEqual([]);
+    policy.cancel = undefined;
+    await call("addEntry", { id: "entry", priority: 1, content: "hello" });
+    policy.edit = ({ data }) => Object.assign(data as object, { projectId: "other" });
+    await expect(call("buildSystemPrompt", request)).rejects.toThrow("cancelled");
+    policy.edit = ({ data }) => Object.assign(data as object, { completionReserveTokens: 99 });
+    const error = await call("buildSystemPrompt", { ...request, model: { id: "m", contextWindow: 100 } })
+      .catch(error => error);
+    expect(isContextBudgetError(error)).toBe(true);
+    expect(error).toMatchObject({ availableTokens: 1, offendingEntryId: "entry" });
+    expect(events.at(-1)?.cancelled).toBe(false);
+  }));
+
+for (const action of ["crash", "unload"] as const) {
+  test(`Core quarantine and ${action} apply to matching owners and invalidate transforms`, () =>
+    withRuntime(async ({ core, consumer, writer, events }) => {
+      provision(core, consumer.name, "context.*");
+      provision(core, writer.name, "context.*");
+      const { call } = consumer.scope("context@1");
+      const register = writer.scope("context@1").call;
+      await register("addEntry", { id: "dynamic", priority: 1, render: () => "dynamic" });
+      await register("addEntry", { id: "static", priority: 2, content: "static" });
+      await register("addDecorator", { id: "badge", priority: 1, decorate: () => "badge" });
+      await register("addTransformRule", { id: "a", pattern: "secret", replace: "filtered" });
+      await call("addTransformRule", { id: "b", pattern: "kept", replace: "" });
+      await expect(call("removeEntry", "static")).rejects.toThrow();
+      expect(await call("decorateMessage", message)).toEqual(["badge"]);
+      await core.mia(writer.name, "timeout");
+      expect(await call("decorateMessage", message)).toEqual([]);
+      const prompt = await call("buildSystemPrompt", request) as BuiltPrompt;
+      expect(prompt.sections.map(section => section.id)).toEqual(["static"]);
+      await core[action](writer.name, "finished");
+      expect(await call("listEntries")).toEqual([]);
+      expect(await call("listDecorators")).toEqual([]);
+      expect(await call("listTransformRules")).toMatchObject({ version: 3, rules: [{ id: "b" }] });
+      expect(events.at(-1)?.envelope.data).toMatchObject({
+        reason: "plugin_cleanup", affectedPlugin: writer.name, version: 3, ruleCount: 1,
+      });
+      expect(await call("removeTransformRule", "b")).toEqual({ version: 4 });
+      expect(events.at(-1)?.envelope.data).toMatchObject({ reason: "removed", ruleId: "b" });
+    }));
+}
+
+test("Core passes project overrides and configured limits into each pull", () =>
+  withRuntime(async ({ core, consumer, home }) => {
+    provision(core, consumer.name, "context.prompt.read", "context.transforms.write");
+    const { call } = consumer.scope("context@1");
+    await writeFile(join(home, "AGENTS.md"), "ignored");
+    await writeFile(join(home, "PROJECT.md"), "chosen");
+    const req = { ...request, workspaceDir: home };
+    const prompt = await call("buildSystemPrompt", req) as BuiltPrompt;
+    expect(prompt.rendered).toContain("chosen");
+    expect(prompt.rendered).not.toContain("ignored");
+    expect(await call("estimateTokens", "12345")).toBe(3);
+    await call("addTransformRule", { id: "filter", pattern: "a", replace: "b" });
+    expect(await call("listTransformRules")).toMatchObject({ rules: [{ maxInputBytes: 100 }] });
+    await writeFile(join(home, "PROJECT.md"), "new content over the file limit");
+    const error = await call("buildSystemPrompt", req).catch(error => error);
+    expect(isContextBudgetError(error)).toBe(true);
+  }, { config: `[windline-context]
+bytesPerToken = 2
+personaMaxBytesPerFile = 10
+maxInputBytes = 100
+[windline-context.projectInstructionGlobs]
+project = ["PROJECT.md"]
+` }));
+
+test("an unloading plugin cannot leave a pending registration behind", () =>
+  withRuntime(async ({ core, consumer, writer, policy }) => {
+    provision(core, consumer.name, "context.prompt.read");
+    provision(core, writer.name, "context.entries.write");
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    policy.edit = async () => {
+      started.resolve();
+      await resume.promise;
+    };
+    const pending = writer.scope("context@1").call("addEntry", { id: "late", content: "test", priority: 1 });
+    await started.promise;
+    await core.unload(writer.name);
+    resume.resolve();
+    await expect(pending).rejects.toThrow("inactive");
+    expect(await consumer.scope("context@1").call("listEntries")).toEqual([]);
+  }));
