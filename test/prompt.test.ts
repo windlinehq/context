@@ -7,7 +7,6 @@ const request: ContextPullRequest = {
   projectId: "project-1",
   workspaceDir: "/work",
   ownerUserId: "user-1",
-  activePaths: ["src/main.ts"],
 };
 
 function file(path: string, scope: InstructionFileInfo["scope"], content: string) {
@@ -60,20 +59,21 @@ describe("system prompt assembly", () => {
   });
 
   test("isolates mutable request objects for concurrent renderers", async () => {
-    const observed: string[][] = [];
-    const prompt = await buildPrompt(request, [], [], [
+    const input = { ...request, model: { id: "original" } };
+    const observed: string[] = [];
+    const prompt = await buildPrompt(input, [], [], [
       {
         id: "mutator", priority: 1, caller: "plugin:a", cacheHint: "dynamic",
-        render: req => { req.activePaths?.push("changed.ts"); return "first"; },
+        render: req => { req.model!.id = "changed"; return "first"; },
       },
       {
         id: "observer", priority: 2, caller: "plugin:b", cacheHint: "dynamic",
-        render: req => { observed.push(req.activePaths ?? []); return "second"; },
+        render: req => { observed.push(req.model!.id); return "second"; },
       },
     ], {});
 
-    expect(observed).toEqual([["src/main.ts"]]);
-    expect(request.activePaths).toEqual(["src/main.ts"]);
+    expect(observed).toEqual(["original"]);
+    expect(input.model.id).toBe("original");
     expect(prompt.sections.map(section => section.content)).toEqual(["first", "second"]);
   });
 

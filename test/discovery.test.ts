@@ -38,11 +38,10 @@ describe("instructions", () => {
     expect(result[0]?.bytes).toBe(sameBytes.byteLength);
   });
 
-  test("uses project overrides and filters path-scoped rules", async () => {
+  test("uses project overrides and skips rules with paths frontmatter", async () => {
     const root = await temporaryDirectory();
     const workspaceDir = join(root, "workspace");
     await mkdir(join(workspaceDir, ".windline", "rules"), { recursive: true });
-    await mkdir(join(workspaceDir, "src"), { recursive: true });
     await writeFile(join(workspaceDir, "AGENTS.md"), "global instructions");
     await writeFile(join(workspaceDir, "POLICY.md"), "project override");
     await writeFile(join(workspaceDir, ".windline", "rules", "always.md"), "always rule");
@@ -57,13 +56,12 @@ describe("instructions", () => {
 
     const result = await instructions(
       "",
-      { workspaceDir, projectId: "project-a", activePaths: ["src/main.ts"] },
+      { workspaceDir, projectId: "project-a" },
       { projectInstructionGlobs: { "project-a": ["POLICY.md"] }, ruleDirs: [".windline/rules"] },
     );
     expect(result.map(({ scope, content }) => [scope, content])).toEqual([
       ["project", "project override"],
       ["rule", "always rule"],
-      ["rule", "---\npaths:\n  - src/**/*.ts\n---\nscoped rule"],
     ]);
   });
 

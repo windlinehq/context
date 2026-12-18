@@ -5,9 +5,8 @@ const id = z.string().min(1);
 const count = z.int().nonnegative();
 const workspaceDir = z.string();
 const ownerUserId = id.optional();
-const activePaths = z.array(id).optional();
 const promptFields = {
-  sessionId: id, projectId: id, workspaceDir, ownerUserId: id, activePaths,
+  sessionId: id, projectId: id, workspaceDir, ownerUserId: id,
   systemPromptBudgetTokens: count.optional(), toolSchemaTokens: count.optional(),
   attachmentTokens: count.optional(), completionReserveTokens: count.optional(),
 };
@@ -30,7 +29,7 @@ export const pullRequest = z.object({
 export const metadata = z.object({ ...messageFields, caller: id, meta: z.record(z.string(), z.string()).optional() });
 export const skillRequest = z.object(skillFields);
 export const skillList = z.object({ workspaceDir, ownerUserId });
-export const fileList = z.object({ workspaceDir, activePaths });
+export const fileList = z.object({ workspaceDir });
 export const entryInput = z.object({
   ...entryFields, cacheHint: entryFields.cacheHint.optional(), title: z.string().optional(),
   content: z.string().optional(), render: z.custom<NonNullable<ContextEntryInput["render"]>>(

@@ -67,6 +67,23 @@ test("keeps private results, errors, skill files and external headers out of hoo
     expect(new Set(events.map(end => end.envelope.event)).size).toBe(6);
   }));
 
+test("legacy file paths cannot activate conditional rules or reach prompt hooks", () =>
+  withRuntime(async ({ core, consumer, events, home }) => {
+    provision(core, consumer.name, "context.prompt.read");
+    const { call } = consumer.scope("context@1");
+    const rules = join(home, ".claude", "rules");
+    await mkdir(rules, { recursive: true });
+    await writeFile(join(rules, "general.md"), "Workspace rule");
+    await writeFile(join(rules, "ts.md"), "---\npaths: 'src/**/*.ts'\n---\nConditional rule");
+    const legacy = { workspaceDir: home, activePaths: ["src/private.ts"] };
+    expect(await call("listInstructionFiles", legacy)).toEqual([
+      expect.objectContaining({ path: join(rules, "general.md") }),
+    ]);
+    const prompt = await call("buildSystemPrompt", { ...request, ...legacy }) as BuiltPrompt;
+    expect(prompt.rendered).toBe("Workspace rule");
+    expect(JSON.stringify(events)).not.toContain("src/private.ts");
+  }));
+
 test("only the completion reserve is editable and cancellation blocks private work", () =>
   withRuntime(async ({ core, consumer, policy, events }) => {
     provision(core, consumer.name, "context.*");

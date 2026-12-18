@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { DEFAULT_INSTRUCTION_GLOBS, type InstructionFileInfo, type ListInstructionFilesInput } from "@windline/sdk";
 import {
   confinedPath,
@@ -75,14 +75,12 @@ export async function instructions(
     if (!canonical) continue;
     const raw = await readConfinedFile(workspaceRoot, canonical);
     if (!raw) continue;
-    const text = raw.toString("utf8");
-    let metadata: Record<string, unknown>;
     try {
-      metadata = parseMarkdownFrontmatter(text).metadata;
+      // A conditional rule from another client must never become a global instruction.
+      if (Object.hasOwn(parseMarkdownFrontmatter(raw.toString("utf8")).metadata, "paths")) continue;
     } catch {
       continue;
     }
-    if (!matchesActivePaths(metadata.paths, input.activePaths, workspaceRoot, input.workspaceDir)) continue;
     include(canonical, "rule", raw);
   }
 
@@ -112,38 +110,6 @@ async function resolveWorkspaceDirectory(root: string, configuredDir: string): P
   const pathname = resolve(root, configuredDir);
   if (!isPathInside(root, pathname)) return null;
   return confinedPath(root, pathname, "directory");
-}
-
-function matchesActivePaths(
-  paths: unknown,
-  activePaths: string[] | undefined,
-  workspaceRoot: string,
-  workspaceDir: string,
-): boolean {
-  if (paths === undefined) return true;
-  const patterns = typeof paths === "string" ? [paths] : Array.isArray(paths) ? paths : [];
-  const validPatterns = patterns.filter((pattern): pattern is string => typeof pattern === "string" && pattern.length > 0);
-  if (validPatterns.length === 0 || !activePaths || activePaths.length === 0) return false;
-
-  const normalizedActivePaths = activePaths.flatMap((activePath) => {
-    const absolute = isAbsolute(activePath) ? resolve(activePath) : resolve(workspaceRoot, activePath);
-    const inputWorkspaceRoot = workspaceDir.length > 0 ? resolve(workspaceDir) : workspaceRoot;
-    const rel = isPathInside(workspaceRoot, absolute)
-      ? relative(workspaceRoot, absolute)
-      : isPathInside(inputWorkspaceRoot, absolute)
-        ? relative(inputWorkspaceRoot, absolute)
-        : "";
-    const normalized = rel.split(sep).join("/");
-    return normalized.length === 0 ? [] : [normalized];
-  });
-  return validPatterns.some((pattern) => {
-    try {
-      const glob = new Bun.Glob(pattern.replaceAll("\\", "/"));
-      return normalizedActivePaths.some((pathname) => glob.match(pathname));
-    } catch {
-      return false;
-    }
-  });
 }
 
 function compareText(a: string, b: string): number {

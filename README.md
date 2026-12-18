@@ -57,15 +57,7 @@ maxInputBytes = 65536
 
 Globs are relative to the workspace root. The defaults select root files. Use `**/AGENTS.md` to include nested instructions. A project ID overrides the workspace path, which overrides the global list. Each list replaces the previous one. An empty list disables instruction matches. `listInstructionFiles` has no project ID parameter, so use an absolute workspace path for an override that also applies there.
 
-A rule without a path filter always applies. A rule with YAML frontmatter like the following needs a matching `activePaths` entry from the caller. Agent currently omits this field, so it receives only unscoped rules.
-
-```markdown
----
-paths:
-  - "src/**/*.ts"
----
-Run the TypeScript checks after changing source files.
-```
+Context applies Markdown rules from `ruleDirs` to the whole workspace. It skips rules with a `paths` key in their YAML frontmatter so that conditional instructions never apply globally.
 
 Skills come from `skills/*/SKILL.md` in the workspace and the plugin data directory. `skillDirs` adds workspace directories. Workspace skills take precedence over home skills of the same name. A skill without a declared name uses its directory name. The prompt includes a `skillindex` with names and descriptions from YAML frontmatter. Request a skill with `readSkill({ workspaceDir, name })` to get its body and bundled paths. Add `file` to read a relative path inside that skill directory. Text uses UTF-8 and binary files use base64 with a MIME type.
 
