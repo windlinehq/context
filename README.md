@@ -98,4 +98,4 @@ Prompt overflow and violations of `personaMaxBytesPerFile` raise the SDK's `Cont
 
 ## Development
 
-Install Core's dependencies and build its SDK first. Run `bun run typecheck` and `bun test` here. The Core tests load the plugin into temporary homes. With a sibling Agent checkout, the integration test also sends a message through Agent to a local inference stub and checks the handoff, the stored original and search reindexing after rule changes.
+Install Core's dependencies and build its SDK first. Run `bun run typecheck` and `bun test` here. The Core tests load the plugin into temporary homes. With a sibling Agent checkout and its dependencies installed, the integration test also sends a message through Agent to a local inference stub and checks the handoff, the stored original and search reindexing after rule changes.

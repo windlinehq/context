@@ -12,7 +12,7 @@ async function install(home: string, name: string, repo: string) {
   await mkdir(dir, { recursive: true });
   await copyFile(join(repo, "windline.json"), join(dir, "windline.json"));
   await cp(join(repo, "src"), join(dir, "src"), { recursive: true });
-  await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  await symlink(join(repo, "node_modules"), join(dir, "node_modules"), "dir");
 }
 
 // Bind the test implementation before Core imports the same entry module.
