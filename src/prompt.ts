@@ -9,7 +9,7 @@ import {
   type PromptSection,
   type SkillSummary,
 } from "@windline/sdk";
-import { estimateTokens, validateBudgetConfig, type BudgetConfig } from "./budget.js";
+import { estimateTokens, resolveReserve, validateBudgetConfig, type BudgetConfig } from "./budget.js";
 
 type PromptEntry = ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint };
 type PromptFile = InstructionFileInfo & { content: string };
@@ -18,20 +18,6 @@ interface Candidate extends PromptSection {
   caller: string;
   isFile: boolean;
   render?: ContextEntryInput["render"];
-}
-
-const defaultMaxOutputTokens = 4_096;
-const defaultReserveFraction = 0.25;
-
-function validateCount(value: unknown, label: string, positive = false): asserts value is number {
-  if (!Number.isSafeInteger(value) || (value as number) < (positive ? 1 : 0)) {
-    throw new RangeError(`${label} must be a ${positive ? "positive" : "non-negative"} safe integer.`);
-  }
-}
-
-function cloneRequest(request: ContextPullRequest): ContextPullRequest {
-  // Each renderer gets its own copy, so mutations cannot affect another renderer or the caller.
-  return structuredClone(request);
 }
 
 function sectionFromFile(file: PromptFile, index: number, config: BudgetConfig): Candidate {
@@ -53,25 +39,6 @@ function sectionFromFile(file: PromptFile, index: number, config: BudgetConfig):
 }
 
 function sectionFromEntry(entry: PromptEntry, config: BudgetConfig): Candidate {
-  if (typeof entry.id !== "string" || entry.id.trim() === "") throw new TypeError("Context entry id must be non-empty.");
-  if (!Number.isFinite(entry.priority)) throw new TypeError(`Context entry ${JSON.stringify(entry.id)} priority must be finite.`);
-  if (typeof entry.caller !== "string" || entry.caller.trim() === "") throw new TypeError("Context entry caller must be non-empty.");
-  if (entry.cacheHint !== "static" && entry.cacheHint !== "dynamic") {
-    throw new TypeError(`Context entry ${JSON.stringify(entry.id)} has an invalid cacheHint.`);
-  }
-  if (entry.content === undefined && entry.render === undefined) {
-    throw new TypeError(`Context entry ${JSON.stringify(entry.id)} must provide content or render.`);
-  }
-  if (entry.content !== undefined && typeof entry.content !== "string") {
-    throw new TypeError(`Context entry ${JSON.stringify(entry.id)} content must be a string.`);
-  }
-  if (entry.render !== undefined && typeof entry.render !== "function") {
-    throw new TypeError(`Context entry ${JSON.stringify(entry.id)} render must be a function.`);
-  }
-  if (entry.title !== undefined && typeof entry.title !== "string") {
-    throw new TypeError(`Context entry ${JSON.stringify(entry.id)} title must be a string.`);
-  }
-
   const content = entry.render === undefined ? entry.content! : "";
   return {
     id: entry.id,
@@ -112,23 +79,9 @@ function compareSections(left: Candidate, right: Candidate): number {
 
 function availablePromptTokens(request: ContextPullRequest, config: BudgetConfig): number | undefined {
   const explicit = request.systemPromptBudgetTokens;
-  if (explicit !== undefined) validateCount(explicit, "systemPromptBudgetTokens");
-
   const contextWindow = request.model?.contextWindow;
-  if (request.model?.maxOutputTokens !== undefined) validateCount(request.model.maxOutputTokens, "maxOutputTokens");
-  if (contextWindow !== undefined) validateCount(contextWindow, "contextWindow", true);
-  for (const [label, value] of [
-    ["toolSchemaTokens", request.toolSchemaTokens],
-    ["attachmentTokens", request.attachmentTokens],
-    ["completionReserveTokens", request.completionReserveTokens],
-  ] as const) {
-    if (value !== undefined) validateCount(value, label);
-  }
-
   if (contextWindow === undefined) return explicit;
-  const outputLimit = request.model?.maxOutputTokens ?? config.defaultMaxOutputTokens ?? defaultMaxOutputTokens;
-  const reserve = request.completionReserveTokens
-    ?? Math.min(outputLimit, Math.floor(contextWindow * (config.reserveFraction ?? defaultReserveFraction)));
+  const reserve = resolveReserve(contextWindow, request.model?.maxOutputTokens, request.completionReserveTokens, config);
   const fromWindow = Math.max(
     0,
     contextWindow - (request.toolSchemaTokens ?? 0) - (request.attachmentTokens ?? 0) - reserve,
@@ -147,10 +100,10 @@ function usageFor(sections: Candidate[]): ContextBudgetEntryUsage[] {
 }
 
 function overflowingId(sections: Candidate[], availableTokens: number, config: BudgetConfig): string {
-  const contents: string[] = [];
-  for (const section of sections) {
-    contents.push(section.content);
-    if (estimateTokens(contents.join("\n\n"), config) > availableTokens) return section.id;
+  let bytes = 0;
+  for (const [index, section] of sections.entries()) {
+    bytes += section.bytes + (index === 0 ? 0 : 2); // Two newlines between sections.
+    if (Math.ceil(bytes / (config.bytesPerToken ?? 4)) > availableTokens) return section.id;
   }
   return sections.at(-1)?.id ?? "system";
 }
@@ -192,7 +145,8 @@ export async function buildPrompt(
   const winners = resolveCollisions(candidates).sort(compareSections);
   const resolved = await Promise.all(winners.map(async candidate => {
     if (candidate.render === undefined) return candidate;
-    const rendered = await candidate.render(cloneRequest(req));
+    const { render } = candidate;
+    const rendered = await render(structuredClone(req));
     if (rendered !== null && typeof rendered !== "string") {
       throw new TypeError(`Context entry ${JSON.stringify(candidate.id)} renderer must return a string or null.`);
     }
@@ -209,15 +163,15 @@ export async function buildPrompt(
 
   const perFileLimit = config.personaMaxBytesPerFile;
   if (perFileLimit !== undefined) {
-    const oversizedPersona = sections.find(section => section.isFile && section.id === "persona" && section.bytes > perFileLimit);
-    if (oversizedPersona) {
+    const oversizedFile = sections.find(section => section.isFile && section.bytes > perFileLimit);
+    if (oversizedFile) {
       const limitTokens = Math.floor(perFileLimit / (config.bytesPerToken ?? 4));
-      const usage = usageFor([oversizedPersona]);
+      const usage = usageFor([oversizedFile]);
       throw new ContextBudgetError({
-        message: `Persona file exceeds the configured per-file limit of ${perFileLimit} bytes.`,
-        neededTokens: oversizedPersona.estimatedTokens,
+        message: `Instruction file exceeds the configured per-file limit of ${perFileLimit} bytes.`,
+        neededTokens: oversizedFile.estimatedTokens,
         availableTokens: limitTokens,
-        offendingEntryId: oversizedPersona.id,
+        offendingEntryId: oversizedFile.id,
         entries: usage,
       });
     }

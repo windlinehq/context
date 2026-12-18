@@ -78,7 +78,7 @@ function configured<T extends keyof typeof defaults>(config: BudgetConfig, key: 
   return (config[key] ?? defaults[key]) as (typeof defaults)[T];
 }
 
-function resolveReserve(
+export function resolveReserve(
   contextWindow: number,
   maxOutputTokens: number | undefined,
   completionReserveTokens: number | undefined,
@@ -153,11 +153,14 @@ export function getCompactionPrompt(
     "Summarize the earlier conversation so a new model can continue it.",
     "Preserve decisions, constraints, unresolved questions, important facts, and tool outcomes.",
     "Do not invent details. Keep names, numbers, and commitments accurate.",
-    ...(input.instructions?.trim() ? ["", "Additional instructions:", input.instructions.trim()] : []),
+    ...(input.instructions?.trim() ? ["", input.instructions.trim()] : []),
   ].join("\n");
 
   const contextWindow = configured(config, "defaultContextWindow");
-  const targetHistoryTokens = Math.floor(contextWindow * (config.targetHistoryFraction ?? defaults.targetHistoryFraction));
+  // This SDK call carries neither model limits nor session token counts.
+  const { targetHistoryTokens } = computeBudget({
+    contextWindow, systemPromptTokens: 0, historyTokens: 0,
+  }, config);
   const preserveRecentTokens = Math.min(
     configured(config, "maxPreserveRecentTokens"),
     Math.floor(targetHistoryTokens * (config.preserveRecentFraction ?? defaults.preserveRecentFraction)),
