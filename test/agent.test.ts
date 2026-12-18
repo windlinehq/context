@@ -57,6 +57,15 @@ test.skipIf(!installed)("Agent assembles a turn from Context while preserving th
     expect(calls[0].handoff?.entries[0].parts).toEqual([
       { type: "text", text: "Header" }, { type: "text", text: "filtered" },
     ]);
+    const search = (text: string) => call("searchMessages", { sessionId: session.id, text, delegation });
+    expect(await search("filtered")).toHaveLength(1);
+    expect(await search("confidential")).toEqual([]);
+    await register("addTransformRule", { id: "redact", priority: 1, pattern: "confidential", replace: "updated" });
+    expect(await search("updated")).toHaveLength(1);
+    expect(await search("filtered")).toEqual([]);
+    await core.unload(writer.name);
+    expect(await search("updated")).toEqual([]);
+    expect(await search("confidential")).toHaveLength(1);
     const messages = await call("getSessionMessages", session.id, { delegation }) as Message[];
     expect(messages[0].parts).toEqual([{ type: "text", text: "confidential" }]);
   }, { inference: { init() {}, scopes: { "inference@1": inference } } });
