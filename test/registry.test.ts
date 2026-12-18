@@ -179,3 +179,31 @@ describe("Registry transform rules", () => {
     expect(registry.version).toBe(5);
   });
 });
+
+test("one rule per ID keeps Agent's compiled expressions unambiguous", () => {
+  const registry = new Registry(1024, () => {});
+  const input = { id: "filter", pattern: "a", replace: "b" };
+  registry.addTransformRule("plugin:first", input);
+  registry.addTransformRule("plugin:second", { ...input, priority: 101 });
+  expect(registry.version).toBe(1);
+  registry.addTransformRule("plugin:second", { ...input, priority: 99, pattern: "c" });
+  expect(registry.version).toBe(2);
+  expect(registry.listTransformRules().rules.map(rule => rule.pattern)).toEqual(["c"]);
+  expect(() => registry.removeTransformRule("plugin:first", input.id)).toThrow("does not own");
+});
+
+test("lifecycle events cover scoped plugin principals without matching similar plugin names", async () => {
+  const registry = new Registry(1024, () => {});
+  const caller = "plugin:writer:channel";
+  registry.addEntry(caller, { id: "block", priority: 1, render: () => "text" });
+  registry.addDecorator(caller, { id: "badge", priority: 1, decorate: () => "badge" });
+  registry.addTransformRule(caller, { id: "filter", pattern: "x", replace: "y" });
+  registry.addEntry("plugin:writer-extra", { id: "other", priority: 2, render: () => "other" });
+  registry.quarantine("plugin:writer");
+  expect(registry.entries().map(entry => entry.id)).toEqual(["other"]);
+  expect(await registry.decorateMessage({ caller: "test", role: "user", timestamp: "now" })).toEqual([]);
+  registry.cleanup("plugin:writer");
+  expect(registry.listEntries().map(entry => entry.id)).toEqual(["other"]);
+  expect(registry.listDecorators()).toEqual([]);
+  expect(registry.listTransformRules()).toEqual({ rules: [], version: 2 });
+});

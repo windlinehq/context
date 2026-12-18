@@ -1,4 +1,5 @@
 import { RE2 } from "re2-wasm";
+import { DEFAULT_TRANSFORM_RULE_PRIORITY } from "@windline/sdk";
 import type {
   AddContextEntryResult,
   AddMessageDecoratorResult,
@@ -31,7 +32,6 @@ interface RegisteredTransform {
   compiled: RE2;
 }
 
-const DEFAULT_TRANSFORM_PRIORITY = 100;
 const DEFAULT_TRANSFORM_TARGETS: readonly TransformTarget[] = ["user", "toolResult"];
 
 function record(value: unknown, what: string): asserts value is Record<string, unknown> {
@@ -58,48 +58,13 @@ function validatePriority(value: unknown, what: string): asserts value is number
   }
 }
 
-function registrationKey(id: string, priority: number): string {
-  return JSON.stringify([id, priority]);
+// Core lifecycle events identify the base plugin, including all its scoped principals.
+export function pluginPrincipal(caller: string): string {
+  return caller.split(":", 2).join(":");
 }
 
 function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function cloneEntry(entry: RegisteredEntry): RegisteredEntry {
-  return {
-    id: entry.id,
-    priority: entry.priority,
-    ...(entry.title === undefined ? {} : { title: entry.title }),
-    cacheHint: entry.cacheHint,
-    ...(entry.content === undefined ? {} : { content: entry.content }),
-    ...(entry.render === undefined ? {} : { render: entry.render }),
-    caller: entry.caller,
-  };
-}
-
-function cloneRule(rule: RegisteredTransform["rule"]): RegisteredTransform["rule"] {
-  return {
-    id: rule.id,
-    priority: rule.priority,
-    pattern: rule.pattern,
-    replace: rule.replace,
-    targets: [...rule.targets],
-    maxInputBytes: rule.maxInputBytes,
-    onLimit: rule.onLimit,
-  };
-}
-
-function cloneMetadata(metadata: MessageDecoratorMetadata): MessageDecoratorMetadata {
-  return {
-    ...(metadata.channel === undefined ? {} : { channel: metadata.channel }),
-    caller: metadata.caller,
-    ...(metadata.ownerUserId === undefined ? {} : { ownerUserId: metadata.ownerUserId }),
-    timestamp: metadata.timestamp,
-    role: metadata.role,
-    ...(metadata.untrusted === undefined ? {} : { untrusted: metadata.untrusted }),
-    ...(metadata.meta === undefined ? {} : { meta: { ...metadata.meta } }),
-  };
 }
 
 /** In-memory registration state used by the windline-context provider. */
@@ -142,8 +107,8 @@ export class Registry {
     if (entry.render !== undefined && typeof entry.render !== "function") {
       throw new TypeError("Context entry render must be a function.");
     }
-    if (entry.content === undefined && entry.render === undefined) {
-      throw new TypeError("Context entry must provide content or a render function.");
+    if ((entry.content === undefined) === (entry.render === undefined)) {
+      throw new TypeError("Context entry must provide exactly one of content or render.");
     }
     if (entry.cacheHint !== undefined && entry.cacheHint !== "static" && entry.cacheHint !== "dynamic") {
       throw new TypeError('Context entry cacheHint must be "static" or "dynamic".');
@@ -193,11 +158,11 @@ export class Registry {
   entries(): Array<ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint }> {
     return this.sortedEntries()
       .filter((entry) => {
-        if (entry.render === undefined || !this.quarantinedPlugins.has(entry.caller)) return true;
+        if (entry.render === undefined || !this.quarantinedPlugins.has(pluginPrincipal(entry.caller))) return true;
         this.safeWarn(`Skipped dynamic context entry ${JSON.stringify(entry.id)} because its owner is quarantined.`);
         return false;
       })
-      .map(cloneEntry);
+      .map(entry => ({ ...entry }));
   }
 
   addDecorator(caller: string, input: MessageDecoratorInput): AddMessageDecoratorResult {
@@ -210,11 +175,12 @@ export class Registry {
       throw new TypeError("Message decorator channels must be an array of strings.");
     }
 
-    const key = registrationKey(input.id, input.priority);
-    if (this.decorators.has(key)) {
+    const existing = this.decorators.get(input.id);
+    if (existing?.input.priority === input.priority) {
       throw new Error(`Message decorator ${JSON.stringify(input.id)} already exists at priority ${input.priority}.`);
     }
-    this.decorators.set(key, {
+    if (existing && existing.input.priority < input.priority) return { id: input.id };
+    this.decorators.set(input.id, {
       caller,
       input: {
         id: input.id,
@@ -229,11 +195,10 @@ export class Registry {
   removeDecorator(caller: string, id: string): void {
     validateCaller(caller);
     validateId(id, "Message decorator");
-    const matches = [...this.decorators.entries()].filter(([, registration]) => registration.input.id === id);
-    if (matches.length === 0) return;
-    const owned = matches.filter(([, registration]) => registration.caller === caller);
-    if (owned.length === 0) throw new Error(`Caller does not own message decorator ${JSON.stringify(id)}.`);
-    for (const [key] of owned) this.decorators.delete(key);
+    const registration = this.decorators.get(id);
+    if (!registration) return;
+    if (registration.caller !== caller) throw new Error(`Caller does not own message decorator ${JSON.stringify(id)}.`);
+    this.decorators.delete(id);
   }
 
   listDecorators(): MessageDecoratorSummary[] {
@@ -250,15 +215,15 @@ export class Registry {
     const registrations = this.sortedDecorators();
     for (const registration of registrations) {
       const { input, caller } = registration;
-      const key = registrationKey(input.id, input.priority);
-      if (this.decorators.get(key) !== registration) continue;
-      if (this.quarantinedPlugins.has(caller)) {
+      if (this.decorators.get(input.id) !== registration) continue;
+      if (this.quarantinedPlugins.has(pluginPrincipal(caller))) {
         this.safeWarn(`Skipped message decorator ${JSON.stringify(input.id)} because its owner is quarantined.`);
         continue;
       }
       if (input.channels !== undefined && !input.channels.includes(meta.channel ?? "")) continue;
       // Give every callback a new metadata graph so mutation cannot affect the next callback.
-      const value = await input.decorate(cloneMetadata(meta));
+      const { decorate } = input;
+      const value = await decorate(structuredClone(meta));
       if (value === null) continue;
       if (typeof value !== "string") {
         throw new TypeError(`Message decorator ${JSON.stringify(input.id)} returned a non-string value.`);
@@ -285,13 +250,15 @@ export class Registry {
       throw new TypeError('Message transform onLimit must be "skip" or "fail".');
     }
 
-    const priority = rule.priority ?? DEFAULT_TRANSFORM_PRIORITY;
-    const key = registrationKey(rule.id, priority);
-    if (this.transformRules.has(key)) {
+    const priority = rule.priority ?? DEFAULT_TRANSFORM_RULE_PRIORITY;
+    // Agent caches compiled expressions by version and ID, so each snapshot must have unique IDs.
+    const existing = this.transformRules.get(rule.id);
+    if (existing?.rule.priority === priority) {
       throw new Error(`Message transform rule ${JSON.stringify(rule.id)} already exists at priority ${priority}.`);
     }
     // RE2 rejects lookarounds, backreferences, and other non-RE2 constructs at registration.
     const compiled = new RE2(rule.pattern, "gu");
+    if (existing && existing.rule.priority < priority) return { id: rule.id, version: this.version };
     const normalized: RegisteredTransform["rule"] = {
       id: rule.id,
       priority,
@@ -301,7 +268,7 @@ export class Registry {
       maxInputBytes: rule.maxInputBytes ?? this.maxInputBytes,
       onLimit: rule.onLimit ?? "skip",
     };
-    this.transformRules.set(key, { caller, rule: normalized, compiled });
+    this.transformRules.set(rule.id, { caller, rule: normalized, compiled });
     this.transformVersion++;
     return { id: rule.id, version: this.transformVersion };
   }
@@ -309,25 +276,18 @@ export class Registry {
   removeTransformRule(caller: string, id: string): RemoveTransformRuleResult {
     validateCaller(caller);
     validateId(id, "Message transform rule");
-    const matches = [...this.transformRules.entries()].filter(([, registration]) => registration.rule.id === id);
-    if (matches.length > 0 && !matches.some(([, registration]) => registration.caller === caller)) {
+    const registration = this.transformRules.get(id);
+    if (registration && registration.caller !== caller) {
       throw new Error(`Caller does not own message transform rule ${JSON.stringify(id)}.`);
     }
-    let removed = false;
-    for (const [key, registration] of matches) {
-      if (registration.caller === caller) {
-        this.transformRules.delete(key);
-        removed = true;
-      }
-    }
-    if (removed) this.transformVersion++;
+    if (this.transformRules.delete(id)) this.transformVersion++;
     return { version: this.transformVersion };
   }
 
   listTransformRules(): TransformRulesSnapshot {
     return {
       version: this.transformVersion,
-      rules: this.sortedTransforms().map(({ rule }) => cloneRule(rule)),
+      rules: this.sortedTransforms().map(({ rule }) => structuredClone(rule)),
     };
   }
 
@@ -339,14 +299,14 @@ export class Registry {
   cleanup(plugin: string): void {
     validateCaller(plugin);
     for (const [id, entry] of this.entriesById) {
-      if (entry.caller === plugin) this.entriesById.delete(id);
+      if (pluginPrincipal(entry.caller) === plugin) this.entriesById.delete(id);
     }
     for (const [key, registration] of this.decorators) {
-      if (registration.caller === plugin) this.decorators.delete(key);
+      if (pluginPrincipal(registration.caller) === plugin) this.decorators.delete(key);
     }
     let removedRules = false;
     for (const [key, registration] of this.transformRules) {
-      if (registration.caller === plugin) {
+      if (pluginPrincipal(registration.caller) === plugin) {
         this.transformRules.delete(key);
         removedRules = true;
       }
