@@ -130,6 +130,7 @@ test("global and project sources combine with parent paths, absolute globs and d
   };
   const global = await instructions("", { workspaceDir: "" }, config);
   expect(global.map(file => file.content)).toEqual(["persona", "other", "shared", "global rule"]);
+    expect(global[0]?.path).toBe(resolve("", "../../config.toml"));
   const files = await instructions("", { workspaceDir }, config);
   expect(files.map(file => file.content)).toEqual(["persona", "other", "shared", "global rule", "local"]);
   const { buildPrompt } = await import("../src/prompt");

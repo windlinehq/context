@@ -1,6 +1,6 @@
 # @windline/context
 
-`windline-context` provides `context@1`, `tools@1` and `settings@1`. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
+`windline-context` provides `context@1` and `tools@1`. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
 
 ## Install from a checkout
 
@@ -14,7 +14,7 @@ mkdir "$plugin" &&
   ln -s "$PWD/node_modules" "$plugin/node_modules"
 ```
 
-Core creates `data/windline-context/` under the home. Restart Core after installation or changes to `config.toml`. Only one provider of `context@1` can run.
+Core creates `data/windline-context/` under the home. Restart Core after installation. Only one provider of `context@1` can run.
 
 ### Permissions
 
@@ -36,19 +36,19 @@ If the principal is unattached, provision Agent's service account first. Other c
 | `context.decorators.write` | `addDecorator`, `removeDecorator` |
 | `context.transforms.write` | `addTransformRule`, `removeTransformRule` |
 
-## Runtime settings
+## Configuring Context
 
-Open **Settings → Windline Context** to edit shared instructions, project overrides, rules, skill directories, prompt budgets and compaction preferences. The delegated account needs `settings.providers.windline-context.read` to view these settings and `settings.providers.windline-context.write` to edit them. Grant them only to trusted users. Readers can see the persona and writers can change which host files enter prompts for all users.
+Context configuration lives in Core's `config.toml`. The Core config editor exposes the fields marked editable in `windline.json`; grant trusted users `config.plugins.windline-context.read` to view them and `config.plugins.windline-context.write` to change them. Changes apply after Save. Fields marked for restart, currently `maxInputBytes`, remain pending until Core restarts. Configuration edits do not modify `persona.md` or other source files.
 
-Save applies changes together to subsequent requests. The transform input limit requires a Core restart because the registry sets this limit when plugins register rules. Saved overrides persist in `data/windline-context/settings.json` with mode `0600`. Clearing an override restores the startup value or built-in default. The editor leaves `config.toml` and `persona.md` untouched. Saving an empty persona suppresses the file until you clear the override.
-
-When Agent asks Context to calculate the budget, the Context threshold controls automatic compaction. Inference providers that trigger compaction themselves use their own limits.
-
-## Files and configuration
+The optional `persona` value replaces `persona.md`; set it to an empty string to suppress that file, or remove the key to use `persona.md` again. Live edits apply to the next Context request. The `global` and `project` tables select instruction files, rules and skill directories:
 
 Set shared paths in `[windline-context.global]` and project paths in `[windline-context.project]`. Context loads both on every pull. Global relative paths start at the host account’s home directory, which may differ from `WINDLINE_HOME`. Project relative paths start at the current project folder. Either table accepts absolute paths, `~/` and `../`.
 
 ```toml
+[windline-context]
+bytesPerToken = 4
+compactionThreshold = 0.8
+
 [windline-context.global]
 instructionGlobs = [".windline/AGENTS.md"]
 ruleDirs = [".windline/rules"]

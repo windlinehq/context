@@ -2,27 +2,29 @@
   "name": "windline-context",
   "shortname": "context",
   "entry": "src/index.ts",
-  "provides": ["context@1", "settings@1", "tools@1"],
+  "provides": ["context@1", "tools@1"],
   "permissions": [
-    "settings.providers.windline-context.read",
-    "settings.providers.windline-context.write"
+    "config.plugins.windline-context.read",
+    "config.plugins.windline-context.write"
   ],
   "hooks": ["core:PluginKIA", "core:PluginMIA", "core:PluginUnloaded"],
   "config": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Windline Context",
+    "description": "Instruction sources, prompt budgets, and compaction behavior for context@1.",
     "type": "object",
     "$defs": {
       "paths": {
         "type": "array",
-        "items": { "type": "string", "minLength": 1 },
+        "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "uniqueItems": true
       },
       "sources": {
         "type": "object",
         "properties": {
-          "instructionGlobs": { "$ref": "#/$defs/paths" },
-          "ruleDirs": { "$ref": "#/$defs/paths" },
-          "skillDirs": { "$ref": "#/$defs/paths" }
+          "instructionGlobs": { "$ref": "#/$defs/paths", "title": "Instruction patterns" },
+          "ruleDirs": { "$ref": "#/$defs/paths", "title": "Rule directories" },
+          "skillDirs": { "$ref": "#/$defs/paths", "title": "Skill directories" }
         },
         "additionalProperties": false
       },
@@ -30,25 +32,134 @@
       "fraction": { "type": "number", "minimum": 0, "maximum": 1 }
     },
     "properties": {
-      "global": { "$ref": "#/$defs/sources" },
-      "project": { "$ref": "#/$defs/sources" },
-      "instructionGlobs": { "$ref": "#/$defs/paths" },
+      "persona": {
+        "type": "string",
+        "title": "Persona",
+        "description": "Shared Markdown instructions. An empty value disables persona.md; remove this key to use the file.",
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "multiline" }
+      },
+      "global": {
+        "$ref": "#/$defs/sources",
+        "title": "Global sources",
+        "description": "Sources loaded for every project. Relative paths start in the host account's home directory.",
+        "default": { "instructionGlobs": [], "ruleDirs": [], "skillDirs": [] },
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+      },
+      "project": {
+        "$ref": "#/$defs/sources",
+        "title": "Project sources",
+        "description": "Sources loaded for a project. Relative paths start in its workspace; project skills win name conflicts.",
+        "default": {
+          "instructionGlobs": ["AGENTS.md", "CLAUDE.md"],
+          "ruleDirs": [".windline/rules", ".claude/rules"],
+          "skillDirs": ["skills"]
+        },
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+      },
+      "instructionGlobs": {
+        "$ref": "#/$defs/paths",
+        "title": "Project instruction patterns",
+        "description": "Legacy flat setting for project instruction patterns. Nested project settings take precedence.",
+        "default": ["AGENTS.md", "CLAUDE.md"],
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+      },
       "projectInstructionGlobs": {
         "type": "object",
-        "additionalProperties": { "$ref": "#/$defs/paths" }
+        "title": "Project instruction overrides",
+        "description": "Replace project instruction patterns by project ID or absolute workspace path. A project ID takes precedence.",
+        "default": {},
+        "propertyNames": { "minLength": 1, "pattern": "\\S" },
+        "additionalProperties": { "$ref": "#/$defs/paths" },
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
       },
-      "ruleDirs": { "$ref": "#/$defs/paths" },
-      "skillDirs": { "$ref": "#/$defs/paths" },
-      "maxInputBytes": { "$ref": "#/$defs/positiveInteger" },
-      "personaMaxBytesPerFile": { "$ref": "#/$defs/positiveInteger" },
-      "bytesPerToken": { "type": "number", "minimum": 1 },
-      "defaultMaxOutputTokens": { "$ref": "#/$defs/positiveInteger" },
-      "reserveFraction": { "$ref": "#/$defs/fraction" },
-      "compactionThreshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
-      "targetHistoryFraction": { "$ref": "#/$defs/fraction" },
-      "preserveRecentFraction": { "$ref": "#/$defs/fraction" },
-      "maxPreserveRecentTokens": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-      "defaultContextWindow": { "$ref": "#/$defs/positiveInteger" }
+      "ruleDirs": {
+        "$ref": "#/$defs/paths",
+        "title": "Project rule directories",
+        "description": "Legacy flat setting for project rule directories. Nested project settings take precedence.",
+        "default": [".windline/rules", ".claude/rules"],
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+      },
+      "skillDirs": {
+        "$ref": "#/$defs/paths",
+        "title": "Additional project skill directories",
+        "description": "Legacy flat setting added to the built-in skills directory. Nested project settings take precedence.",
+        "default": [],
+        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+      },
+      "maxInputBytes": {
+        "$ref": "#/$defs/positiveInteger",
+        "title": "Transform input limit",
+        "description": "Default and maximum input size for registered message transform rules. Changes take effect after restart.",
+        "default": 65536,
+        "x-windline": { "editable": true, "live": false, "group": "budget", "unit": "bytes" }
+      },
+      "personaMaxBytesPerFile": {
+        "$ref": "#/$defs/positiveInteger",
+        "title": "Instruction file limit",
+        "description": "Reject persona, instruction, and rule files above this size. Omit the key for no limit.",
+        "x-windline": { "editable": true, "live": true, "group": "budget", "unit": "bytes" }
+      },
+      "bytesPerToken": {
+        "type": "number",
+        "minimum": 1,
+        "title": "Bytes per token",
+        "description": "Used to estimate tokens from UTF-8 text.",
+        "default": 4,
+        "x-windline": { "editable": true, "live": true, "group": "budget" }
+      },
+      "defaultMaxOutputTokens": {
+        "$ref": "#/$defs/positiveInteger",
+        "title": "Default output limit",
+        "description": "Used when the model has no output limit.",
+        "default": 4096,
+        "x-windline": { "editable": true, "live": true, "group": "budget", "unit": "tokens" }
+      },
+      "reserveFraction": {
+        "$ref": "#/$defs/fraction",
+        "title": "Output reserve fraction",
+        "description": "Maximum share of the context window reserved for replies unless the request supplies an explicit reserve.",
+        "default": 0.25,
+        "x-windline": { "editable": true, "live": true, "group": "budget" }
+      },
+      "compactionThreshold": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 1,
+        "title": "Context window threshold",
+        "description": "Recommend compaction when projected usage reaches this fraction of the context window.",
+        "default": 0.8,
+        "x-windline": { "editable": true, "live": true, "group": "compaction" }
+      },
+      "targetHistoryFraction": {
+        "$ref": "#/$defs/fraction",
+        "title": "History target",
+        "description": "Fraction of available space used for history after compaction.",
+        "default": 0.6,
+        "x-windline": { "editable": true, "live": true, "group": "compaction" }
+      },
+      "preserveRecentFraction": {
+        "$ref": "#/$defs/fraction",
+        "title": "Recent history to preserve",
+        "description": "Fraction of the history target kept verbatim.",
+        "default": 0.25,
+        "x-windline": { "editable": true, "live": true, "group": "compaction" }
+      },
+      "maxPreserveRecentTokens": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "title": "Recent history limit",
+        "description": "Maximum suggested size of the verbatim history tail.",
+        "default": 8192,
+        "x-windline": { "editable": true, "live": true, "group": "compaction", "unit": "tokens" }
+      },
+      "defaultContextWindow": {
+        "$ref": "#/$defs/positiveInteger",
+        "title": "Reference context window",
+        "description": "Used to estimate how much recent history to preserve when the model window is unknown.",
+        "default": 128000,
+        "x-windline": { "editable": true, "live": true, "group": "compaction", "unit": "tokens" }
+      }
     },
     "additionalProperties": false
   }

@@ -1,6 +1,6 @@
 import { skillTool } from "./skill-tool.js";
 import {
-  TOOLS_EDITABLE_FIELDS, SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, type SettingsScopeProvider,
+  TOOLS_EDITABLE_FIELDS,
   CONTEXT_EDITABLE_FIELDS, CONTEXT_SCOPE_REF, DEFAULT_TRANSFORM_RULE_PRIORITY,
   contextPermissions as permissions,
   type CallInfo, type ContextScopeProvider, type ContextTransformRulesChangedEvent,
@@ -12,12 +12,11 @@ import { guarded } from "./events.js";
 import { buildPrompt } from "./prompt.js";
 import { Registry, pluginPrincipal } from "./registry.js";
 import * as schemas from "./schemas.js";
-import { openSettings, type Config } from "./settings.js";
+import { validateConfig, type Config } from "./config.js";
 import { listSkills, readSkill } from "./skills.js";
 
 interface State {
   context: PluginContext;
-  settings: Awaited<ReturnType<typeof openSettings>>;
   readonly config: Config;
   registry: Registry;
   departed: Set<string>;
@@ -181,25 +180,11 @@ async function departed(end: EventEnd) {
   }
 }
 
-function settings() {
-  if (!active) throw new Error("windline-context is inactive.");
-  return active.settings.scope;
-}
-
-const settingsScope: SettingsScopeProvider = {
-  open: (call, input) => settings().open(call, input),
-  refresh: (call, input) => settings().refresh(call, input),
-  change: (call, input) => settings().change(call, input),
-  save: (call, input) => settings().save(call, input),
-  discard: (call, input) => settings().discard(call, input),
-  action: (call, input) => settings().action(call, input),
-  close: (call, input) => settings().close(call, input),
-};
-
 export default {
-  scopes: { [CONTEXT_SCOPE_REF]: scope, "tools@1": skillTool(scope), "settings@1": settingsScope },
-  editableFields: { ...TOOLS_EDITABLE_FIELDS, ...CONTEXT_EDITABLE_FIELDS, ...SETTINGS_EDITABLE_FIELDS },
-  eventSchemas: { ...schemas.eventSchemas, ...SETTINGS_EVENT_SCHEMAS },
+  config: { validate: validateConfig },
+  scopes: { [CONTEXT_SCOPE_REF]: scope, "tools@1": skillTool(scope) },
+  editableFields: { ...TOOLS_EDITABLE_FIELDS, ...CONTEXT_EDITABLE_FIELDS },
+  eventSchemas: schemas.eventSchemas,
   hooks: {
     "core:PluginKIA": { end: departed },
     "core:PluginUnloaded": { end: departed },
@@ -210,13 +195,18 @@ export default {
     },
   },
   async init(context) {
-    const settings = await openSettings(context);
-    const config = settings.current();
+    const snapshot = context.config.get();
+    validateConfig(snapshot);
+    const config = snapshot as unknown as Config;
     const registry = new Registry(config.maxInputBytes ?? 65_536, message => context.log(message));
-    active = { context, settings, get config() { return settings.current(); }, registry, departed: new Set() };
+    active = {
+      context,
+      get config() { return context.config.get() as unknown as Config; },
+      registry,
+      departed: new Set(),
+    };
   },
   unload() {
-    active?.settings.dispose();
     active?.registry.clear();
     active = undefined;
   },

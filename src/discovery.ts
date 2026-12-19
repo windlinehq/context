@@ -20,7 +20,6 @@ export interface Sources {
   skillDirs?: string[];
 }
 
-// Flat paths remain readable for installations with the original config.
 export interface DiscoveryConfig extends Sources {
   persona?: string;
   global?: Sources;
@@ -88,7 +87,7 @@ export async function instructions(
     const file = await readPersona(dataDir);
     if (file) include(file.path, "user", file.raw);
   } else if (config.persona) {
-    include(resolve(dataDir, "settings.json"), "user", Buffer.from(config.persona));
+    include(resolve(dataDir, "../../config.toml"), "user", Buffer.from(config.persona));
   }
 
   async function load(base: string, sources: Sources, global: boolean, explicit: boolean) {

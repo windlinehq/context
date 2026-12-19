@@ -44,7 +44,7 @@ export async function withRuntime(
   const home = temp.path;
   await install(home, "windline-context", root);
   if (options.config) await writeFile(join(home, "config.toml"), typeof options.config === "function" ? options.config(home) : options.config);
-  const dependencies = ["context@1", "settings@1", "tools@1"];
+  const dependencies = ["context@1", "tools@1"];
   if (options.inference) {
     await install(home, "windline-agent", resolve(root, "../agent"));
     await fixture(home, "test-inference", options.inference);
