@@ -1,22 +1,23 @@
 import {
+  SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, type SettingsScopeProvider,
   CONTEXT_EDITABLE_FIELDS, CONTEXT_SCOPE_REF, DEFAULT_TRANSFORM_RULE_PRIORITY,
   contextPermissions as permissions,
   type CallInfo, type ContextScopeProvider, type ContextTransformRulesChangedEvent,
   type EventEnd, type PluginContext, type PluginDefinition, type PluginLifecycleEvent,
 } from "@windline/sdk";
-import { computeBudget, estimateTokens, getCompactionPrompt, type BudgetConfig } from "./budget.js";
-import { instructions, type DiscoveryConfig } from "./discovery.js";
+import { computeBudget, estimateTokens, getCompactionPrompt } from "./budget.js";
+import { instructions } from "./discovery.js";
 import { guarded } from "./events.js";
 import { buildPrompt } from "./prompt.js";
 import { Registry, pluginPrincipal } from "./registry.js";
 import * as schemas from "./schemas.js";
+import { openSettings, type Config } from "./settings.js";
 import { listSkills, readSkill } from "./skills.js";
-
-type Config = BudgetConfig & DiscoveryConfig & { maxInputBytes?: number };
 
 interface State {
   context: PluginContext;
-  config: Config;
+  settings: Awaited<ReturnType<typeof openSettings>>;
+  readonly config: Config;
   registry: Registry;
   departed: Set<string>;
 }
@@ -179,10 +180,25 @@ async function departed(end: EventEnd) {
   }
 }
 
+function settings() {
+  if (!active) throw new Error("windline-context is inactive.");
+  return active.settings.scope;
+}
+
+const settingsScope: SettingsScopeProvider = {
+  open: (call, input) => settings().open(call, input),
+  refresh: (call, input) => settings().refresh(call, input),
+  change: (call, input) => settings().change(call, input),
+  save: (call, input) => settings().save(call, input),
+  discard: (call, input) => settings().discard(call, input),
+  action: (call, input) => settings().action(call, input),
+  close: (call, input) => settings().close(call, input),
+};
+
 export default {
-  scopes: { [CONTEXT_SCOPE_REF]: scope },
-  editableFields: CONTEXT_EDITABLE_FIELDS,
-  eventSchemas: schemas.eventSchemas,
+  scopes: { [CONTEXT_SCOPE_REF]: scope, "settings@1": settingsScope },
+  editableFields: { ...CONTEXT_EDITABLE_FIELDS, ...SETTINGS_EDITABLE_FIELDS },
+  eventSchemas: { ...schemas.eventSchemas, ...SETTINGS_EVENT_SCHEMAS },
   hooks: {
     "core:PluginKIA": { end: departed },
     "core:PluginUnloaded": { end: departed },
@@ -192,12 +208,14 @@ export default {
       },
     },
   },
-  init(context) {
-    const config = context.config as Config;
+  async init(context) {
+    const settings = await openSettings(context);
+    const config = settings.current();
     const registry = new Registry(config.maxInputBytes ?? 65_536, message => context.log(message));
-    active = { context, config, registry, departed: new Set() };
+    active = { context, settings, get config() { return settings.current(); }, registry, departed: new Set() };
   },
   unload() {
+    active?.settings.dispose();
     active?.registry.clear();
     active = undefined;
   },

@@ -1,6 +1,6 @@
 # @windline/context
 
-`windline-context` provides the single `context@1` scope. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
+`windline-context` provides `context@1` and `settings@1`. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
 
 ## Install from a checkout
 
@@ -14,7 +14,7 @@ mkdir "$plugin" &&
   ln -s "$PWD/node_modules" "$plugin/node_modules"
 ```
 
-Core creates `data/windline-context/` under the home. Restart Core after installation or configuration changes. Only one provider of `context@1` can run.
+Core creates `data/windline-context/` under the home. Restart Core after installation or changes to `config.toml`. Only one provider of `context@1` can run.
 
 ### Permissions
 
@@ -35,6 +35,14 @@ If the principal is unattached, provision Agent's service account first. Other c
 | `context.entries.write` | `addEntry`, `removeEntry` |
 | `context.decorators.write` | `addDecorator`, `removeDecorator` |
 | `context.transforms.write` | `addTransformRule`, `removeTransformRule` |
+
+## Runtime settings
+
+Open **Settings → Windline Context** to edit shared instructions, project overrides, rules, skill directories, prompt budgets and compaction preferences. The delegated account needs `settings.providers.windline-context.read` to view these settings and `settings.providers.windline-context.write` to edit them. Grant them only to trusted users. Readers can see the persona and writers can change which workspace files enter prompts for all users.
+
+Save applies changes together to subsequent requests. The transform input limit requires a Core restart because the registry sets this limit when plugins register rules. Saved overrides persist in `data/windline-context/settings.json` with mode `0600`. Clearing an override restores the startup value or built-in default. The editor leaves `config.toml` and `persona.md` untouched. Saving an empty persona suppresses the file until you clear the override.
+
+When Agent asks Context to calculate the budget, the Context threshold controls automatic compaction. Inference providers that trigger compaction themselves use their own limits.
 
 ## Files and configuration
 

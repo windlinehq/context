@@ -17,7 +17,7 @@ export interface BudgetConfig {
   defaultContextWindow?: number;
 }
 
-const defaults = Object.freeze({
+export const defaults = Object.freeze({
   bytesPerToken: 4,
   defaultMaxOutputTokens: 4_096,
   reserveFraction: 0.25,

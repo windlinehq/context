@@ -10,13 +10,23 @@ import {
   scanGlob,
 } from "./files.js";
 
-const DEFAULT_RULE_DIRS = [".windline/rules", ".claude/rules"];
+export const DEFAULT_RULE_DIRS = [".windline/rules", ".claude/rules"];
 
 export interface DiscoveryConfig {
+  persona?: string;
   instructionGlobs?: string[];
   projectInstructionGlobs?: Record<string, string[]>;
   ruleDirs?: string[];
   skillDirs?: string[];
+}
+
+export async function readPersona(dataDir: string) {
+  const root = await existingDirectory(dataDir);
+  if (!root) return;
+  const path = await confinedPath(root, resolve(root, "persona.md"));
+  if (!path) return;
+  const raw = await readConfinedFile(root, path);
+  if (raw) return { path, raw };
 }
 
 export async function instructions(
@@ -32,13 +42,11 @@ export async function instructions(
     seen.add(digest);
     found.push({ path, scope, bytes: raw.length, content: raw.toString("utf8") });
   }
-  const dataRoot = await existingDirectory(dataDir);
-  if (dataRoot) {
-    const personaPath = await confinedPath(dataRoot, resolve(dataRoot, "persona.md"));
-    if (personaPath) {
-      const raw = await readConfinedFile(dataRoot, personaPath);
-      if (raw) include(personaPath, "user", raw);
-    }
+  if (config.persona === undefined) {
+    const file = await readPersona(dataDir);
+    if (file) include(file.path, "user", file.raw);
+  } else if (config.persona) {
+    include(resolve(dataDir, "settings.json"), "user", Buffer.from(config.persona));
   }
 
   // Empty workspaceDir means no workspace. In particular, it must not resolve to cwd.
@@ -93,14 +101,14 @@ function selectInstructionGlobs(
   workspaceRoot: string,
 ): readonly string[] {
   const overrides = config.projectInstructionGlobs;
-  if (input.projectId !== undefined && overrides?.[input.projectId] !== undefined) {
+  if (input.projectId !== undefined && overrides && Object.hasOwn(overrides, input.projectId)) {
     return overrides[input.projectId]!;
   }
 
   const inputWorkspace = resolve(input.workspaceDir);
   const pathKeys = [inputWorkspace, workspaceRoot];
   for (const key of pathKeys) {
-    if (overrides?.[key] !== undefined) return overrides[key]!;
+    if (overrides && Object.hasOwn(overrides, key)) return overrides[key]!;
   }
   return config.instructionGlobs ?? DEFAULT_INSTRUCTION_GLOBS;
 }

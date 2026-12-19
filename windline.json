@@ -2,7 +2,11 @@
   "name": "windline-context",
   "shortname": "context",
   "entry": "src/index.ts",
-  "provides": ["context@1"],
+  "provides": ["context@1", "settings@1"],
+  "permissions": [
+    "settings.providers.windline-context.read",
+    "settings.providers.windline-context.write"
+  ],
   "hooks": ["core:PluginKIA", "core:PluginMIA", "core:PluginUnloaded"],
   "config": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
