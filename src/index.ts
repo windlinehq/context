@@ -1,5 +1,6 @@
+import { skillTool } from "./skill-tool.js";
 import {
-  SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, type SettingsScopeProvider,
+  TOOLS_EDITABLE_FIELDS, SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, type SettingsScopeProvider,
   CONTEXT_EDITABLE_FIELDS, CONTEXT_SCOPE_REF, DEFAULT_TRANSFORM_RULE_PRIORITY,
   contextPermissions as permissions,
   type CallInfo, type ContextScopeProvider, type ContextTransformRulesChangedEvent,
@@ -196,8 +197,8 @@ const settingsScope: SettingsScopeProvider = {
 };
 
 export default {
-  scopes: { [CONTEXT_SCOPE_REF]: scope, "settings@1": settingsScope },
-  editableFields: { ...CONTEXT_EDITABLE_FIELDS, ...SETTINGS_EDITABLE_FIELDS },
+  scopes: { [CONTEXT_SCOPE_REF]: scope, "tools@1": skillTool(scope), "settings@1": settingsScope },
+  editableFields: { ...TOOLS_EDITABLE_FIELDS, ...CONTEXT_EDITABLE_FIELDS, ...SETTINGS_EDITABLE_FIELDS },
   eventSchemas: { ...schemas.eventSchemas, ...SETTINGS_EVENT_SCHEMAS },
   hooks: {
     "core:PluginKIA": { end: departed },

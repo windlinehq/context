@@ -1,6 +1,6 @@
 # @windline/context
 
-`windline-context` provides `context@1` and `settings@1`. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
+`windline-context` provides `context@1`, `tools@1` and `settings@1`. Agent pulls a system prompt, message decorations, transform rules and compaction guidance from it. Context reads files on demand and keeps plugin registrations in memory until Core stops. It owns no session database and makes no inference calls.
 
 ## Install from a checkout
 
@@ -38,7 +38,7 @@ If the principal is unattached, provision Agent's service account first. Other c
 
 ## Runtime settings
 
-Open **Settings → Windline Context** to edit shared instructions, project overrides, rules, skill directories, prompt budgets and compaction preferences. The delegated account needs `settings.providers.windline-context.read` to view these settings and `settings.providers.windline-context.write` to edit them. Grant them only to trusted users. Readers can see the persona and writers can change which workspace files enter prompts for all users.
+Open **Settings → Windline Context** to edit shared instructions, project overrides, rules, skill directories, prompt budgets and compaction preferences. The delegated account needs `settings.providers.windline-context.read` to view these settings and `settings.providers.windline-context.write` to edit them. Grant them only to trusted users. Readers can see the persona and writers can change which host files enter prompts for all users.
 
 Save applies changes together to subsequent requests. The transform input limit requires a Core restart because the registry sets this limit when plugins register rules. Saved overrides persist in `data/windline-context/settings.json` with mode `0600`. Clearing an override restores the startup value or built-in default. The editor leaves `config.toml` and `persona.md` untouched. Saving an empty persona suppresses the file until you clear the override.
 
@@ -46,28 +46,27 @@ When Agent asks Context to calculate the budget, the Context threshold controls 
 
 ## Files and configuration
 
-The optional `data/windline-context/persona.md` supplies the `persona` section. With an empty workspace, only home files and plugin contributions are available. Otherwise each pull reads the selected workspace instructions and Markdown rules. Identical UTF-8 file bytes count once, including across the persona, instructions and rules. Line endings and a byte order mark affect this comparison.
-
-The following example goes in the home's `config.toml`. All settings are optional.
+Set shared paths in `[windline-context.global]` and project paths in `[windline-context.project]`. Context loads both on every pull. Global relative paths start at the host account’s home directory, which may differ from `WINDLINE_HOME`. Project relative paths start at the current project folder. Either table accepts absolute paths, `~/` and `../`.
 
 ```toml
-[windline-context]
+[windline-context.global]
+instructionGlobs = [".windline/AGENTS.md"]
+ruleDirs = [".windline/rules"]
+skillDirs = [".agents/skills", ".claude/skills"]
+
+[windline-context.project]
 instructionGlobs = ["AGENTS.md", "CLAUDE.md"]
 ruleDirs = [".windline/rules", ".claude/rules"]
-skillDirs = [".agents/skills"]
-personaMaxBytesPerFile = 131072
-maxInputBytes = 65536
-
-[windline-context.projectInstructionGlobs]
-"example-project" = ["GUIDE.md", "docs/instructions/*.md"]
-"/workspace/example" = ["GUIDE.md"]
+skillDirs = ["skills", ".agents/skills", ".claude/skills"]
 ```
 
-Globs are relative to the workspace root. The defaults select root files. Use `**/AGENTS.md` to include nested instructions. A project ID overrides the workspace path, which overrides the global list. Each list replaces the previous one. An empty list disables instruction matches. `listInstructionFiles` has no project ID parameter, so use an absolute workspace path for an override that also applies there.
+Global lists default to empty. Project defaults are `AGENTS.md` and `CLAUDE.md`, both rule directories shown above, and `skills`. Each list replaces that field’s default. Use `[]` to disable it or `**/AGENTS.md` for recursive matches. The plugin still reads `persona.md` and `skills/*/SKILL.md` in its data directory. With no workspace, Context skips the project table.
 
-Context applies Markdown rules from `ruleDirs` to the whole workspace. It skips rules with a `paths` key in their YAML frontmatter so that conditional instructions never apply globally.
+The persona comes first, followed by global instructions and rules, then project instructions and rules. Files with identical bytes count once. Rules with a `paths` frontmatter key are skipped. Explicit file and directory paths can follow symlinks outside the project. Only configure sources you trust.
 
-Skills come from `skills/*/SKILL.md` in the workspace and the plugin data directory. `skillDirs` adds workspace directories. Workspace skills take precedence over home skills of the same name. A skill without a declared name uses its directory name. The prompt includes a `skillindex` with names and descriptions from YAML frontmatter. Request a skill with `readSkill({ workspaceDir, name })` to get its body and bundled paths. Add `file` to read a relative path inside that skill directory. Text uses UTF-8 and binary files use base64 with a MIME type.
+For compatibility, old flat paths are project paths and flat `skillDirs` adds to `skills`. Nested paths take precedence. The optional `[windline-context.projectInstructionGlobs]` table still replaces only project patterns by project ID or absolute workspace path. ID wins. `listInstructionFiles` only receives a path.
+
+Project skills override global skills of the same name. The prompt lists skill names and descriptions. To let Agent load instructions, expose `windline-context/read_skill` and grant `context.skills.read` to Agent and the intended user. The tool takes `{"name":"review"}` or `{"name":"review","file":"notes.md"}`. It uses the same permission, hooks and bundled file checks as `readSkill`. Bundled paths must stay inside the skill directory. Binary data uses base64 with a MIME type.
 
 ## Contributing from another plugin
 
@@ -81,7 +80,7 @@ await context.scope("context@1").call("addEntry", {
 });
 ```
 
-An entry supplies either static `content` or a `render(request)` callback. Returning `null` omits that contribution for this pull. A separate memory plugin could read its own notes inside a renderer. The renderer receives request metadata. Context does not persist those notes or expose tools.
+An entry supplies either static `content` or a `render(request)` callback. Returning `null` omits that contribution for this pull. A separate memory plugin could read its own notes inside a renderer. The renderer receives request metadata. Context does not persist those notes.
 
 Static sections come first, then dynamic sections. Within each group, lower priorities run first, with ties sorted by ID. File priorities start at zero in discovery order, followed by the skill index. An explicit `cacheHint` overrides the default based on content or renderer. For the same ID, a lower number wins and equal priority is an error. Only the registering principal can remove its contribution. Decorators and transform rules follow the same priority and ID rules, with a single winner per ID.
 

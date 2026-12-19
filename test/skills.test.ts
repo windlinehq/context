@@ -100,6 +100,8 @@ describe("skills", () => {
     await symlink(outsideDir, join(workspaceDir, "skills", "external"));
 
     expect(await listSkills("", { workspaceDir }, {})).toEqual([]);
+    const linked = await listSkills("", { workspaceDir }, { project: { skillDirs: ["skills"] } });
+    expect(linked.map(skill => skill.name)).toEqual(["external"]);
   });
 });
 

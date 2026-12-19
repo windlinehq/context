@@ -12,7 +12,7 @@ import {
 import { estimateTokens, resolveReserve, validateBudgetConfig, type BudgetConfig } from "./budget.js";
 
 type PromptEntry = ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint };
-type PromptFile = InstructionFileInfo & { content: string };
+type PromptFile = InstructionFileInfo & { content: string; promptId?: string };
 
 interface Candidate extends PromptSection {
   caller: string;
@@ -21,7 +21,7 @@ interface Candidate extends PromptSection {
 }
 
 function sectionFromFile(file: PromptFile, index: number, config: BudgetConfig): Candidate {
-  const id = file.scope === "user" ? "persona" : file.path;
+  const id = file.promptId ?? (file.scope === "user" ? "persona" : file.path);
   const bytes = Buffer.byteLength(file.content, "utf8");
   return {
     id,

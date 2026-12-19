@@ -182,3 +182,21 @@ test("an unloading plugin cannot leave a pending registration behind", () =>
     await expect(pending).rejects.toThrow("inactive");
     expect(await consumer.scope("context@1").call("listEntries")).toEqual([]);
   }));
+
+test("read_skill uses the caller permission, workspace and existing skill boundary", () =>
+  withRuntime(async ({ core, consumer, home, events }) => {
+    const dir = join(home, "skills", "demo");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), "private instructions");
+    await writeFile(join(dir, "bundle"), "private resource");
+    const invoke = (input: unknown) => consumer.scopes.call("tools@1", "windline-context", "invokeTool", {
+      name: "read_skill", callId: crypto.randomUUID(), input, workspaceDir: home,
+    });
+    expect(await invoke({ name: "demo" })).toMatchObject({ errorCode: "TOOL_PERMISSION_DENIED" });
+    provision(core, consumer.name, "context.skills.read");
+    expect(await invoke({ name: "demo" })).toMatchObject({ content: [{ text: expect.stringContaining("private instructions") }] });
+    expect(await invoke({ name: "demo", file: "bundle" })).toMatchObject({ content: [{ text: expect.stringContaining("private resource") }] });
+    expect(await invoke({ name: "demo", file: "../bundle" })).toMatchObject({ isError: true });
+    expect(await invoke({ name: "demo", workspaceDir: "/" })).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
+    expect(JSON.stringify(events)).not.toContain("private");
+  }));

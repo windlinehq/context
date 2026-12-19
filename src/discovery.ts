@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, resolve, sep } from "node:path";
 import { DEFAULT_INSTRUCTION_GLOBS, type InstructionFileInfo, type ListInstructionFilesInput } from "@windline/sdk";
 import {
   confinedPath,
   existingDirectory,
-  isPathInside,
+  isMissingPathError,
   parseMarkdownFrontmatter,
   readConfinedFile,
   scanGlob,
@@ -12,12 +14,52 @@ import {
 
 export const DEFAULT_RULE_DIRS = [".windline/rules", ".claude/rules"];
 
-export interface DiscoveryConfig {
-  persona?: string;
+export interface Sources {
   instructionGlobs?: string[];
-  projectInstructionGlobs?: Record<string, string[]>;
   ruleDirs?: string[];
   skillDirs?: string[];
+}
+
+// Flat paths remain readable for installations with the original config.
+export interface DiscoveryConfig extends Sources {
+  persona?: string;
+  global?: Sources;
+  project?: Sources;
+  projectInstructionGlobs?: Record<string, string[]>;
+}
+
+export function projectSources(config: DiscoveryConfig): Required<Sources> {
+  return {
+    instructionGlobs: config.project?.instructionGlobs ?? config.instructionGlobs ?? [...DEFAULT_INSTRUCTION_GLOBS],
+    ruleDirs: config.project?.ruleDirs ?? config.ruleDirs ?? DEFAULT_RULE_DIRS,
+    skillDirs: config.project?.skillDirs ?? ["skills", ...(config.skillDirs ?? [])],
+  };
+}
+
+export function sourcePath(base: string, path: string) {
+  return path === "~" || path.startsWith("~" + sep) || path.startsWith("~/")
+    ? resolve(homedir(), path.slice(2)) : resolve(base, path);
+}
+
+async function instructionMatches(base: string, pattern: string, explicit: boolean) {
+  // Scan only below the literal prefix. Never interpret glob characters
+  // in the project or home directory itself.
+  const pieces = pattern.split(sep === "/" ? "/" : /[\\/]/);
+  const wildcard = pieces.findIndex(piece => /[*?{\[]/.test(piece));
+  if (wildcard < 0) {
+    const path = sourcePath(base, pattern);
+    if (!explicit) return [path];
+    try {
+      return [await realpath(path)];
+    } catch (error) {
+      if (isMissingPathError(error)) return [];
+      throw error;
+    }
+  }
+  const glob = pieces.slice(wildcard).join("/");
+  const prefix = pattern.slice(0, pattern.length - glob.length);
+  const root = await existingDirectory(sourcePath(base, prefix));
+  return root ? scanGlob(root, glob) : [];
 }
 
 export async function readPersona(dataDir: string) {
@@ -33,14 +75,14 @@ export async function instructions(
   dataDir: string,
   input: ListInstructionFilesInput & { projectId?: string },
   config: DiscoveryConfig,
-): Promise<Array<InstructionFileInfo & { content: string }>> {
-  const found: Array<InstructionFileInfo & { content: string }> = [];
+): Promise<Array<InstructionFileInfo & { content: string; promptId?: string }>> {
+  const found: Array<InstructionFileInfo & { content: string; promptId?: string }> = [];
   const seen = new Set<string>();
-  function include(path: string, scope: InstructionFileInfo["scope"], raw: Buffer) {
+  function include(path: string, scope: InstructionFileInfo["scope"], raw: Buffer, promptId?: string) {
     const digest = createHash("sha256").update(raw).digest("hex");
     if (seen.has(digest)) return;
     seen.add(digest);
-    found.push({ path, scope, bytes: raw.length, content: raw.toString("utf8") });
+    found.push({ path, scope, ...(promptId && { promptId }), bytes: raw.length, content: raw.toString("utf8") });
   }
   if (config.persona === undefined) {
     const file = await readPersona(dataDir);
@@ -49,49 +91,48 @@ export async function instructions(
     include(resolve(dataDir, "settings.json"), "user", Buffer.from(config.persona));
   }
 
-  // Empty workspaceDir means no workspace. In particular, it must not resolve to cwd.
-  const workspaceRoot = input.workspaceDir.length === 0
-    ? null
-    : await existingDirectory(input.workspaceDir);
-  if (!workspaceRoot) return found;
-
-  const globs = selectInstructionGlobs(input, config, workspaceRoot);
-  const instructionPaths = new Set<string>();
-  // Keep patterns relative to the workspace. Recursion is opt-in with **.
-  for (const pattern of globs) {
-    for (const pathname of await scanGlob(workspaceRoot, pattern)) instructionPaths.add(pathname);
-  }
-
-  const sortedInstructions = [...instructionPaths].sort(compareText);
-  for (const pathname of sortedInstructions) {
-    const canonical = await confinedPath(workspaceRoot, pathname);
-    if (!canonical) continue;
-    const raw = await readConfinedFile(workspaceRoot, canonical);
-    if (raw) include(canonical, "project", raw);
-  }
-
-  const ruleDirs = config.ruleDirs ?? DEFAULT_RULE_DIRS;
-  const rulePaths = new Set<string>();
-  for (const configuredDir of ruleDirs) {
-    const directory = await resolveWorkspaceDirectory(workspaceRoot, configuredDir);
-    if (!directory) continue;
-    for (const pathname of await scanGlob(directory, "**/*.md")) rulePaths.add(pathname);
-  }
-
-  for (const pathname of [...rulePaths].sort(compareText)) {
-    const canonical = await confinedPath(workspaceRoot, pathname);
-    if (!canonical) continue;
-    const raw = await readConfinedFile(workspaceRoot, canonical);
-    if (!raw) continue;
-    try {
-      // A conditional rule from another client must never become a global instruction.
-      if (Object.hasOwn(parseMarkdownFrontmatter(raw.toString("utf8")).metadata, "paths")) continue;
-    } catch {
-      continue;
+  async function load(base: string, sources: Sources, global: boolean, explicit: boolean) {
+    const patterns = sources.instructionGlobs ?? [];
+    const paths = new Set<string>();
+    for (const pattern of patterns) {
+      for (const path of await instructionMatches(base, pattern, explicit)) paths.add(path);
     }
-    include(canonical, "rule", raw);
+    for (const path of [...paths].sort(compareText)) {
+      const canonical = await confinedPath(explicit ? dirname(path) : base, path);
+      if (!canonical) continue;
+      const raw = await readConfinedFile(dirname(canonical), canonical);
+      if (raw) include(canonical, global ? "user" : "project", raw, global ? canonical : undefined);
+    }
+    const rules = new Set<string>();
+    for (const dir of sources.ruleDirs ?? []) {
+      const path = sourcePath(base, dir);
+      const directory = global || config.project?.ruleDirs || config.ruleDirs
+        ? await existingDirectory(path) : await confinedPath(base, path, "directory");
+      if (!directory) continue;
+      for (const path of await scanGlob(directory, "**/*.md")) {
+        const canonical = await confinedPath(directory, path);
+        if (canonical) rules.add(canonical);
+      }
+    }
+    for (const path of [...rules].sort(compareText)) {
+      const raw = await readConfinedFile(dirname(path), path);
+      if (!raw) continue;
+      try {
+        if (Object.hasOwn(parseMarkdownFrontmatter(raw.toString("utf8")).metadata, "paths")) continue;
+      } catch {
+        continue;
+      }
+      include(path, "rule", raw);
+    }
   }
-
+  if (config.global) await load(homedir(), config.global, true, true);
+  const root = await existingDirectory(input.workspaceDir);
+  if (root) {
+    const sources = projectSources(config);
+    const override = selectInstructionGlobs(input, config, root);
+    if (override) sources.instructionGlobs = override;
+    await load(root, sources, false, Boolean(override ?? config.project?.instructionGlobs ?? config.instructionGlobs));
+  }
   return found;
 }
 
@@ -99,7 +140,7 @@ function selectInstructionGlobs(
   input: ListInstructionFilesInput & { projectId?: string },
   config: DiscoveryConfig,
   workspaceRoot: string,
-): readonly string[] {
+): string[] | undefined {
   const overrides = config.projectInstructionGlobs;
   if (input.projectId !== undefined && overrides && Object.hasOwn(overrides, input.projectId)) {
     return overrides[input.projectId]!;
@@ -110,14 +151,6 @@ function selectInstructionGlobs(
   for (const key of pathKeys) {
     if (overrides && Object.hasOwn(overrides, key)) return overrides[key]!;
   }
-  return config.instructionGlobs ?? DEFAULT_INSTRUCTION_GLOBS;
-}
-
-async function resolveWorkspaceDirectory(root: string, configuredDir: string): Promise<string | null> {
-  if (configuredDir.length === 0) return null;
-  const pathname = resolve(root, configuredDir);
-  if (!isPathInside(root, pathname)) return null;
-  return confinedPath(root, pathname, "directory");
 }
 
 function compareText(a: string, b: string): number {

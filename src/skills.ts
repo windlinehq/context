@@ -1,6 +1,8 @@
+import { homedir } from "node:os";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { readdir } from "node:fs/promises";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import type {
   ListSkillsInput,
   ReadSkillInput,
@@ -16,17 +18,14 @@ import {
   listConfinedFiles,
   parseMarkdownFrontmatter,
   readConfinedFile,
-  scanGlob,
 } from "./files.js";
-import type { DiscoveryConfig } from "./discovery.js";
+import { projectSources, sourcePath, type DiscoveryConfig } from "./discovery.js";
 
 interface DiscoveredSkill {
   summary: SkillSummary;
   skillDir: string;
   skillFile: string;
 }
-
-const DEFAULT_WORKSPACE_SKILL_DIRS = ["skills"];
 
 export async function listSkills(
   dataDir: string,
@@ -86,16 +85,21 @@ async function discoverSkills(
 
   const dataRoot = await existingDirectory(dataDir);
   const locations = [
-    { root: workspaceRoot, dirs: [...DEFAULT_WORKSPACE_SKILL_DIRS, ...(config.skillDirs ?? [])], source: "workspace" },
-    { root: dataRoot, dirs: ["skills"], source: "home" },
+    { root: workspaceRoot, dirs: projectSources(config).skillDirs, source: "workspace", configured: config.project?.skillDirs ?? config.skillDirs },
+    { root: homedir(), dirs: config.global?.skillDirs ?? [], source: "home", configured: config.global?.skillDirs },
+    { root: dataRoot, dirs: ["skills"], source: "home", configured: undefined },
   ] as const;
-  for (const { root, dirs, source } of locations) {
+  for (const { root, dirs, source, configured } of locations) {
     if (!root) continue;
     for (const configuredDir of new Set<string>(dirs)) {
-      const skillsDir = await resolveDirectory(root, configuredDir);
+      const explicit = configured?.includes(configuredDir);
+      const target = sourcePath(root, configuredDir);
+      const skillsDir = explicit ? await existingDirectory(target) : await confinedPath(root, target, "directory");
       if (!skillsDir) continue;
-      for (const candidatePath of await scanGlob(skillsDir, "*/SKILL.md")) {
-        const skillDir = await confinedPath(skillsDir, dirname(candidatePath), "directory");
+      for (const entry of await readdir(skillsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const path = resolve(skillsDir, entry.name);
+        const skillDir: string | null = explicit ? await existingDirectory(path) : await confinedPath(skillsDir, path, "directory");
         if (!skillDir || skillDir === skillsDir) continue;
         const skillFile = await confinedPath(skillDir, resolve(skillDir, "SKILL.md"));
         if (!skillFile) continue;
@@ -234,11 +238,4 @@ function sourceRank(source: SkillSource): number {
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-async function resolveDirectory(root: string, configuredDir: string): Promise<string | null> {
-  if (configuredDir.length === 0) return null;
-  const pathname = resolve(root, configuredDir);
-  if (!isPathInside(root, pathname)) return null;
-  return confinedPath(root, pathname, "directory");
 }

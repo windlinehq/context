@@ -96,6 +96,8 @@ describe("instructions", () => {
     await symlink(join(outsideDir, "secret.md"), join(workspaceDir, "AGENTS.md"));
 
     expect(await instructions("", { workspaceDir }, {})).toEqual([]);
+    const explicit = await instructions("", { workspaceDir }, { project: { instructionGlobs: ["AGENTS.md"] } });
+    expect(explicit.map(file => file.content)).toEqual(["outside secret"]);
   });
 });
 
@@ -110,4 +112,27 @@ test("BOM and newline differences survive dedupe, including through internal sym
   const files = await instructions("", { workspaceDir }, { instructionGlobs: ["**/*.md"] });
   expect(files.map(file => file.content)).toEqual(["rule\n", "rule\r\n", "\uFEFFrule\n"]);
   expect(files[0].path).toBe(join(workspaceDir, "original"));
+});
+
+test("global and project sources combine with parent paths, absolute globs and deduplication", async () => {
+  const base = await temporaryDirectory();
+  const workspaceDir = join(base, "repo");
+  await mkdir(workspaceDir);
+  await mkdir(join(base, "rules"));
+  await writeFile(join(base, "shared.md"), "shared");
+  await writeFile(join(base, "other.md"), "other");
+  await writeFile(join(base, "rules", "one.md"), "global rule");
+  await writeFile(join(workspaceDir, "AGENTS.md"), "local");
+  const config = {
+    persona: "persona",
+    global: { instructionGlobs: [join(base, "*.md")], ruleDirs: [join(base, "rules")] },
+    project: { instructionGlobs: ["../shared.md", "AGENTS.md"] },
+  };
+  const global = await instructions("", { workspaceDir: "" }, config);
+  expect(global.map(file => file.content)).toEqual(["persona", "other", "shared", "global rule"]);
+  const files = await instructions("", { workspaceDir }, config);
+  expect(files.map(file => file.content)).toEqual(["persona", "other", "shared", "global rule", "local"]);
+  const { buildPrompt } = await import("../src/prompt");
+  const result = await buildPrompt({ workspaceDir, sessionId: "s", projectId: "p", ownerUserId: "u" }, files, [], [], {});
+  expect(result.sections).toHaveLength(5);
 });

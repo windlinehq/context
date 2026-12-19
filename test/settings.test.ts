@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { homedir } from "node:os";
 import type { BuiltPrompt, SettingsResult, SettingsSnapshot } from "@windline/sdk";
 import { openSettings } from "../src/settings.js";
 import { provision, withRuntime } from "./runtime.js";
@@ -43,8 +44,8 @@ test("delegated settings publish validated changes together and clear back to st
     expect(await change("persona", "denied")).toMatchObject({ code: "DENIED" });
     core.permissions.grantUserPermission(userId, "settings.providers.windline-context.write");
     for (const [id, value] of Object.entries({
-      instructionGlobs: ["../outside"], ruleDirs: ["/root"], skillDirs: ["tools", "tools"],
-      projectInstructionGlobs: [{ project: "p", patterns: ["C:\\root"] }], compactionThreshold: 0,
+      global: { ruleDirs: [" "] }, project: { skillDirs: ["tools", "tools"] },
+      projectInstructionGlobs: [{ project: "p", patterns: [" "] }], compactionThreshold: 0,
     })) {
       await change(id, value);
       expect(await settings("save")).toMatchObject({ code: "INVALID" });
@@ -55,7 +56,7 @@ test("delegated settings publish validated changes together and clear back to st
     expect(await settings("save")).toMatchObject({ code: "INVALID" });
     await settings("discard");
     const edits = {
-      persona: "Private persona", instructionGlobs: ["OTHER.md"], ruleDirs: ["rules"], skillDirs: ["more"],
+      persona: "Private persona", project: { instructionGlobs: ["OTHER.md"], ruleDirs: ["rules"], skillDirs: ["more"] },
       projectInstructionGlobs: [{ project: "p", patterns: ["PROJECT.md"] }],
       compactionThreshold: 0.4, bytesPerToken: 2, reserveFraction: 0.1, defaultMaxOutputTokens: 100,
       targetHistoryFraction: 0.5, preserveRecentFraction: 0.5, defaultContextWindow: 1000,
@@ -89,7 +90,7 @@ test("delegated settings publish validated changes together and clear back to st
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({});
   }, { config: "[windline-context]\nbytesPerToken = 6\n" }));
 
-test("rejects saved paths outside the workspace and refuses symlinked settings", () =>
+test("accepts saved paths outside the workspace and refuses symlinked settings", () =>
   withRuntime(async ({ home, consumer }) => {
     const path = join(home, "settings.json");
     const context = { ...consumer, name, dataDir: home };
@@ -98,5 +99,30 @@ test("rejects saved paths outside the workspace and refuses symlinked settings",
     await expect(openSettings(context)).rejects.toThrow("Cannot load saved Context settings");
     await mkdir(join(home, "other"));
     await writeFile(join(home, "other", "settings.json"), JSON.stringify({ instructionGlobs: ["../outside"] }));
-    await expect(openSettings({ ...context, dataDir: join(home, "other") })).rejects.toThrow("Cannot load saved Context settings");
+    const restored = await openSettings({ ...context, dataDir: join(home, "other") });
+    expect(restored.current().project?.instructionGlobs).toEqual(["../outside"]);
+    restored.dispose();
   }));
+
+test("TOML global and project tables load together and project skills win", () =>
+  withRuntime(async ({ home, core, consumer }) => {
+    provision(core, consumer.name, "context.prompt.read", "context.skills.read");
+    const workspaceDir = join(home, "workspace");
+    for (const [base, name] of [[home, "shared"], [home, "both"], [workspaceDir, "both"]]) {
+      const path = join(base, "custom", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "SKILL.md"), base);
+    }
+    await writeFile(join(home, "GUIDE.md"), "parent");
+    const { call } = consumer.scope("context@1");
+    expect(await call("buildSystemPrompt", { workspaceDir, projectId: "p", sessionId: "s", ownerUserId: "u" }))
+      .toMatchObject({ rendered: expect.stringContaining("parent") });
+    expect(await call("readSkill", { workspaceDir, name: "both" })).toMatchObject({ body: workspaceDir });
+    expect(await call("readSkill", { workspaceDir, name: "shared" })).toMatchObject({ body: home });
+  }, { config: home => [
+    "[windline-context.global]",
+    "skillDirs = [" + JSON.stringify(relative(homedir(), join(home, "custom"))) + "]",
+    "[windline-context.project]",
+    'skillDirs = ["custom"]',
+    'instructionGlobs = ["../GUIDE.md"]',
+  ].join("\n") }));

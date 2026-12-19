@@ -2,7 +2,7 @@
   "name": "windline-context",
   "shortname": "context",
   "entry": "src/index.ts",
-  "provides": ["context@1", "settings@1"],
+  "provides": ["context@1", "settings@1", "tools@1"],
   "permissions": [
     "settings.providers.windline-context.read",
     "settings.providers.windline-context.write"
@@ -17,10 +17,21 @@
         "items": { "type": "string", "minLength": 1 },
         "uniqueItems": true
       },
+      "sources": {
+        "type": "object",
+        "properties": {
+          "instructionGlobs": { "$ref": "#/$defs/paths" },
+          "ruleDirs": { "$ref": "#/$defs/paths" },
+          "skillDirs": { "$ref": "#/$defs/paths" }
+        },
+        "additionalProperties": false
+      },
       "positiveInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
       "fraction": { "type": "number", "minimum": 0, "maximum": 1 }
     },
     "properties": {
+      "global": { "$ref": "#/$defs/sources" },
+      "project": { "$ref": "#/$defs/sources" },
       "instructionGlobs": { "$ref": "#/$defs/paths" },
       "projectInstructionGlobs": {
         "type": "object",
