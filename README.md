@@ -42,6 +42,8 @@ Context configuration lives in Core's `config.toml`. The Core config editor expo
 
 The optional `persona` value replaces `persona.md`; set it to an empty string to suppress that file, or remove the key to use `persona.md` again. Live edits apply to the next Context request. The `global` and `project` tables select instruction files, rules and skill directories:
 
+Scoped config contexts may override the project source settings `project`, `instructionGlobs`, `projectInstructionGlobs`, `ruleDirs` and `skillDirs` through `context.config.run(...)`. Those values apply to calls inside that run and do not change `config.toml`. Persona, global sources and prompt budgets remain installation-wide.
+
 Set shared paths in `[windline-context.global]` and project paths in `[windline-context.project]`. Context loads both on every pull. Global relative paths start at the host account’s home directory, which may differ from `WINDLINE_HOME`. Project relative paths start at the current project folder. Either table accepts absolute paths, `~/` and `../`.
 
 ```toml

@@ -200,3 +200,37 @@ test("read_skill uses the caller permission, workspace and existing skill bounda
     expect(await invoke({ name: "demo", workspaceDir: "/" })).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
     expect(JSON.stringify(events)).not.toContain("private");
   }));
+
+test("project source settings use a fresh effective config for each scoped call", () =>
+  withRuntime(async ({ core, consumer, home }) => {
+    provision(core, consumer.name, "context.prompt.read", "config.plugins.windline-context.override");
+    const { call } = consumer.scope("context@1");
+    await writeFile(join(home, "AGENTS.md"), "Default project source");
+    await writeFile(join(home, "ONE.md"), "First contextual source");
+    await writeFile(join(home, "TWO.md"), "Second contextual source");
+
+    const first = await consumer.config.createContext({ id: "context-project-one" });
+    await first.patch("windline-context", { project: { instructionGlobs: ["ONE.md"], ruleDirs: [], skillDirs: [] } });
+    const second = await consumer.config.createContext({ id: "context-project-two" });
+    await second.patch("windline-context", { instructionGlobs: ["TWO.md"] });
+    const override = await consumer.config.createContext({ id: "context-project-override" });
+    await override.patch("windline-context", { projectInstructionGlobs: { project: ["TWO.md"] } });
+    await expect(first.patch("windline-context", { persona: "not contextual" }))
+      .rejects.toThrow("does not allow contextual overrides");
+
+    const prompt = () => call("buildSystemPrompt", { ...request, workspaceDir: home }) as Promise<BuiltPrompt>;
+    const [one, two] = await Promise.all([
+      consumer.config.run([first], prompt),
+      consumer.config.run([second], prompt),
+    ]);
+    expect(one.rendered).toContain("First contextual source");
+    expect(one.rendered).not.toContain("Second contextual source");
+    expect(two.rendered).toContain("Second contextual source");
+    expect(two.rendered).not.toContain("First contextual source");
+    expect((await consumer.config.run([first], prompt)).rendered).toBe(one.rendered);
+    expect((await consumer.config.run([override], prompt)).rendered).toContain("Second contextual source");
+    const unscoped = await prompt();
+    expect(unscoped.rendered).toContain("Default project source");
+    expect(unscoped.rendered).not.toContain("First contextual source");
+    expect(unscoped.rendered).not.toContain("Second contextual source");
+  }));

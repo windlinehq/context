@@ -20,6 +20,12 @@ test("manifest describes editable fields without injecting defaults", () => {
   expect(properties.persona?.default).toBeUndefined();
   expect(properties.bytesPerToken?.default).toBe(4);
   expect((properties.maxInputBytes?.["x-windline"] as Record<string, unknown>).live).toBe(false);
+  const contextual = Object.entries(properties)
+    .filter(([, property]) => (property["x-windline"] as Record<string, unknown> | undefined)?.contextual === true)
+    .map(([key]) => key).sort();
+  expect(contextual).toEqual([
+    "instructionGlobs", "project", "projectInstructionGlobs", "ruleDirs", "skillDirs",
+  ]);
 
   for (const value of [
     { unexpected: true },

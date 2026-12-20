@@ -54,14 +54,14 @@
           "ruleDirs": [".windline/rules", ".claude/rules"],
           "skillDirs": ["skills"]
         },
-        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+        "x-windline": { "editable": true, "live": true, "contextual": true, "group": "instructions", "control": "json" }
       },
       "instructionGlobs": {
         "$ref": "#/$defs/paths",
         "title": "Project instruction patterns",
         "description": "Legacy flat setting for project instruction patterns. Nested project settings take precedence.",
         "default": ["AGENTS.md", "CLAUDE.md"],
-        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+        "x-windline": { "editable": true, "live": true, "contextual": true, "group": "instructions", "control": "json" }
       },
       "projectInstructionGlobs": {
         "type": "object",
@@ -70,21 +70,21 @@
         "default": {},
         "propertyNames": { "minLength": 1, "pattern": "\\S" },
         "additionalProperties": { "$ref": "#/$defs/paths" },
-        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+        "x-windline": { "editable": true, "live": true, "contextual": true, "group": "instructions", "control": "json" }
       },
       "ruleDirs": {
         "$ref": "#/$defs/paths",
         "title": "Project rule directories",
         "description": "Legacy flat setting for project rule directories. Nested project settings take precedence.",
         "default": [".windline/rules", ".claude/rules"],
-        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+        "x-windline": { "editable": true, "live": true, "contextual": true, "group": "instructions", "control": "json" }
       },
       "skillDirs": {
         "$ref": "#/$defs/paths",
         "title": "Additional project skill directories",
         "description": "Legacy flat setting added to the built-in skills directory. Nested project settings take precedence.",
         "default": [],
-        "x-windline": { "editable": true, "live": true, "group": "instructions", "control": "json" }
+        "x-windline": { "editable": true, "live": true, "contextual": true, "group": "instructions", "control": "json" }
       },
       "maxInputBytes": {
         "$ref": "#/$defs/positiveInteger",
