@@ -18,18 +18,28 @@ import type {
 
 type RegisteredEntry = ContextEntryInput & {
   caller: string;
+  principal: string;
   cacheHint: ContextSectionCacheHint;
 };
 
 interface RegisteredDecorator {
   caller: string;
+  principal: string;
+  channelSet?: ReadonlySet<string>;
   input: MessageDecoratorInput;
 }
 
 interface RegisteredTransform {
   caller: string;
+  principal: string;
   rule: MessageTransformRule & { priority: number; targets: TransformTarget[]; maxInputBytes: number; onLimit: "skip" | "fail" };
-  compiled: RE2;
+}
+
+function cloneMetadata(meta: MessageDecoratorMetadata): MessageDecoratorMetadata {
+  return {
+    ...meta,
+    ...(meta.meta === undefined ? {} : { meta: { ...meta.meta } }),
+  };
 }
 
 const DEFAULT_TRANSFORM_TARGETS: readonly TransformTarget[] = ["user", "toolResult"];
@@ -73,6 +83,9 @@ export class Registry {
   private readonly decorators = new Map<string, RegisteredDecorator>();
   private readonly transformRules = new Map<string, RegisteredTransform>();
   private readonly quarantinedPlugins = new Set<string>();
+  private cachedEntries: RegisteredEntry[] | null = null;
+  private cachedDecorators: RegisteredDecorator[] | null = null;
+  private cachedTransforms: RegisteredTransform[] | null = null;
   private transformVersion = 0;
 
   constructor(
@@ -130,7 +143,9 @@ export class Registry {
       ...(entry.content === undefined ? {} : { content: entry.content }),
       ...(entry.render === undefined ? {} : { render: entry.render }),
       caller,
+      principal: pluginPrincipal(caller),
     });
+    this.cachedEntries = null;
     return { id: entry.id, replaced: existing !== undefined };
   }
 
@@ -141,6 +156,7 @@ export class Registry {
     if (!entry) return;
     if (entry.caller !== caller) throw new Error(`Caller does not own context entry ${JSON.stringify(id)}.`);
     this.entriesById.delete(id);
+    this.cachedEntries = null;
   }
 
   listEntries(): ContextEntrySummary[] {
@@ -156,13 +172,17 @@ export class Registry {
 
   /** Returns entries in prompt order, omitting dynamic renderers owned by quarantined plugins. */
   entries(): Array<ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint }> {
-    return this.sortedEntries()
-      .filter((entry) => {
-        if (entry.render === undefined || !this.quarantinedPlugins.has(pluginPrincipal(entry.caller))) return true;
+    const sorted = this.sortedEntries();
+    const out: Array<ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint }> = [];
+    for (const entry of sorted) {
+      if (entry.render !== undefined && this.quarantinedPlugins.has(entry.principal)) {
         this.safeWarn(`Skipped dynamic context entry ${JSON.stringify(entry.id)} because its owner is quarantined.`);
-        return false;
-      })
-      .map(entry => ({ ...entry }));
+        continue;
+      }
+      const { principal: _principal, ...rest } = entry;
+      out.push(rest);
+    }
+    return out;
   }
 
   addDecorator(caller: string, input: MessageDecoratorInput): AddMessageDecoratorResult {
@@ -180,15 +200,19 @@ export class Registry {
       throw new Error(`Message decorator ${JSON.stringify(input.id)} already exists at priority ${input.priority}.`);
     }
     if (existing && existing.input.priority < input.priority) return { id: input.id };
+    const channelsCopy = input.channels === undefined ? undefined : [...input.channels];
     this.decorators.set(input.id, {
       caller,
+      principal: pluginPrincipal(caller),
+      ...(channelsCopy === undefined ? {} : { channelSet: new Set(channelsCopy) }),
       input: {
         id: input.id,
         priority: input.priority,
-        ...(input.channels === undefined ? {} : { channels: [...input.channels] }),
+        ...(channelsCopy === undefined ? {} : { channels: channelsCopy }),
         decorate: input.decorate,
       },
     });
+    this.cachedDecorators = null;
     return { id: input.id };
   }
 
@@ -199,6 +223,7 @@ export class Registry {
     if (!registration) return;
     if (registration.caller !== caller) throw new Error(`Caller does not own message decorator ${JSON.stringify(id)}.`);
     this.decorators.delete(id);
+    this.cachedDecorators = null;
   }
 
   listDecorators(): MessageDecoratorSummary[] {
@@ -211,19 +236,21 @@ export class Registry {
   }
 
   async decorateMessage(meta: MessageDecoratorMetadata): Promise<string[]> {
-    const result: string[] = [];
     const registrations = this.sortedDecorators();
+    if (registrations.length === 0) return [];
+    const result: string[] = [];
+    const channel = meta.channel ?? "";
     for (const registration of registrations) {
-      const { input, caller } = registration;
+      const { input, principal, channelSet } = registration;
       if (this.decorators.get(input.id) !== registration) continue;
-      if (this.quarantinedPlugins.has(pluginPrincipal(caller))) {
+      if (this.quarantinedPlugins.has(principal)) {
         this.safeWarn(`Skipped message decorator ${JSON.stringify(input.id)} because its owner is quarantined.`);
         continue;
       }
-      if (input.channels !== undefined && !input.channels.includes(meta.channel ?? "")) continue;
+      if (channelSet !== undefined && !channelSet.has(channel)) continue;
       // Give every callback a new metadata graph so mutation cannot affect the next callback.
       const { decorate } = input;
-      const value = await decorate(structuredClone(meta));
+      const value = await decorate(cloneMetadata(meta));
       if (value === null) continue;
       if (typeof value !== "string") {
         throw new TypeError(`Message decorator ${JSON.stringify(input.id)} returned a non-string value.`);
@@ -257,7 +284,7 @@ export class Registry {
       throw new Error(`Message transform rule ${JSON.stringify(rule.id)} already exists at priority ${priority}.`);
     }
     // RE2 rejects lookarounds, backreferences, and other non-RE2 constructs at registration.
-    const compiled = new RE2(rule.pattern, "gu");
+    new RE2(rule.pattern, "gu");
     if (existing && existing.rule.priority < priority) return { id: rule.id, version: this.version };
     const normalized: RegisteredTransform["rule"] = {
       id: rule.id,
@@ -268,7 +295,8 @@ export class Registry {
       maxInputBytes: rule.maxInputBytes ?? this.maxInputBytes,
       onLimit: rule.onLimit ?? "skip",
     };
-    this.transformRules.set(rule.id, { caller, rule: normalized, compiled });
+    this.transformRules.set(rule.id, { caller, principal: pluginPrincipal(caller), rule: normalized });
+    this.cachedTransforms = null;
     this.transformVersion++;
     return { id: rule.id, version: this.transformVersion };
   }
@@ -280,14 +308,17 @@ export class Registry {
     if (registration && registration.caller !== caller) {
       throw new Error(`Caller does not own message transform rule ${JSON.stringify(id)}.`);
     }
-    if (this.transformRules.delete(id)) this.transformVersion++;
+    if (this.transformRules.delete(id)) {
+      this.cachedTransforms = null;
+      this.transformVersion++;
+    }
     return { version: this.transformVersion };
   }
 
   listTransformRules(): TransformRulesSnapshot {
     return {
       version: this.transformVersion,
-      rules: this.sortedTransforms().map(({ rule }) => structuredClone(rule)),
+      rules: this.sortedTransforms().map(({ rule }) => ({ ...rule, targets: [...rule.targets] })),
     };
   }
 
@@ -298,20 +329,33 @@ export class Registry {
 
   cleanup(plugin: string): void {
     validateCaller(plugin);
+    let removedEntries = false;
     for (const [id, entry] of this.entriesById) {
-      if (pluginPrincipal(entry.caller) === plugin) this.entriesById.delete(id);
+      if (entry.principal === plugin) {
+        this.entriesById.delete(id);
+        removedEntries = true;
+      }
     }
+    if (removedEntries) this.cachedEntries = null;
+    let removedDecorators = false;
     for (const [key, registration] of this.decorators) {
-      if (pluginPrincipal(registration.caller) === plugin) this.decorators.delete(key);
+      if (registration.principal === plugin) {
+        this.decorators.delete(key);
+        removedDecorators = true;
+      }
     }
+    if (removedDecorators) this.cachedDecorators = null;
     let removedRules = false;
     for (const [key, registration] of this.transformRules) {
-      if (pluginPrincipal(registration.caller) === plugin) {
+      if (registration.principal === plugin) {
         this.transformRules.delete(key);
         removedRules = true;
       }
     }
-    if (removedRules) this.transformVersion++;
+    if (removedRules) {
+      this.cachedTransforms = null;
+      this.transformVersion++;
+    }
     this.quarantinedPlugins.delete(plugin);
   }
 
@@ -321,11 +365,14 @@ export class Registry {
     this.decorators.clear();
     this.transformRules.clear();
     this.quarantinedPlugins.clear();
+    this.cachedEntries = null;
+    this.cachedDecorators = null;
+    this.cachedTransforms = null;
     if (removedRules) this.transformVersion++;
   }
 
   private sortedEntries(): RegisteredEntry[] {
-    return [...this.entriesById.values()].sort((a, b) =>
+    return this.cachedEntries ??= [...this.entriesById.values()].sort((a, b) =>
       (a.cacheHint === b.cacheHint ? 0 : a.cacheHint === "static" ? -1 : 1) ||
       a.priority - b.priority ||
       compareIds(a.id, b.id),
@@ -333,13 +380,13 @@ export class Registry {
   }
 
   private sortedDecorators(): RegisteredDecorator[] {
-    return [...this.decorators.values()].sort((a, b) =>
+    return this.cachedDecorators ??= [...this.decorators.values()].sort((a, b) =>
       a.input.priority - b.input.priority || compareIds(a.input.id, b.input.id),
     );
   }
 
   private sortedTransforms(): RegisteredTransform[] {
-    return [...this.transformRules.values()].sort((a, b) =>
+    return this.cachedTransforms ??= [...this.transformRules.values()].sort((a, b) =>
       a.rule.priority - b.rule.priority || compareIds(a.rule.id, b.rule.id),
     );
   }

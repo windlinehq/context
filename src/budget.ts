@@ -100,18 +100,18 @@ export function estimateTokens(text: string, config: BudgetConfig = {}): number 
 /** Calculates the compaction threshold and the target history budget. */
 export function computeBudget(input: ComputeBudgetInput, config: BudgetConfig = {}): ComputeBudgetResult {
   validateBudgetConfig(config);
+  return computeBudgetValidated(input, config);
+}
+
+function computeBudgetValidated(input: ComputeBudgetInput, config: BudgetConfig): ComputeBudgetResult {
   assertRecord(input, "Budget input");
   validateTokenCount(input.contextWindow, "contextWindow", false);
   validateTokenCount(input.systemPromptTokens, "systemPromptTokens");
   validateTokenCount(input.historyTokens, "historyTokens");
-  for (const [key, value] of [
-    ["maxOutputTokens", input.maxOutputTokens],
-    ["toolSchemaTokens", input.toolSchemaTokens],
-    ["attachmentTokens", input.attachmentTokens],
-    ["completionReserveTokens", input.completionReserveTokens],
-  ] as const) {
-    if (value !== undefined) validateTokenCount(value, key);
-  }
+  if (input.maxOutputTokens !== undefined) validateTokenCount(input.maxOutputTokens, "maxOutputTokens");
+  if (input.toolSchemaTokens !== undefined) validateTokenCount(input.toolSchemaTokens, "toolSchemaTokens");
+  if (input.attachmentTokens !== undefined) validateTokenCount(input.attachmentTokens, "attachmentTokens");
+  if (input.completionReserveTokens !== undefined) validateTokenCount(input.completionReserveTokens, "completionReserveTokens");
 
   const toolSchemaTokens = input.toolSchemaTokens ?? 0;
   const attachmentTokens = input.attachmentTokens ?? 0;
@@ -158,7 +158,7 @@ export function getCompactionPrompt(
 
   const contextWindow = configured(config, "defaultContextWindow");
   // This SDK call carries neither model limits nor session token counts.
-  const { targetHistoryTokens } = computeBudget({
+  const { targetHistoryTokens } = computeBudgetValidated({
     contextWindow, systemPromptTokens: 0, historyTokens: 0,
   }, config);
   const preserveRecentTokens = Math.min(

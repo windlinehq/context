@@ -25,12 +25,17 @@ export async function guarded<K extends keyof PublicResults, T>(
   let failure: { error: unknown } | undefined;
   try {
     // Optional fields supplied as undefined are absent in JSON.
-    const payload = Object.fromEntries(Object.entries(data).filter(([, field]) => field !== undefined));
-    const emitted = await context.emit(CONTEXT_SCOPE_REF, event, payload as ContextEventMap[K], async envelope => {
+    const payload: Record<string, unknown> = {};
+    const record = data as unknown as Record<string, unknown>;
+    for (const key in record) {
+      const field = record[key];
+      if (field !== undefined) payload[key] = field;
+    }
+    const emitted = await context.emit(CONTEXT_SCOPE_REF, event, payload as unknown as ContextEventMap[K], async envelope => {
       try {
         const [direct, summary] = await run(envelope.data);
         value = direct;
-        return structuredClone(summary);
+        return summary;
       } catch (error) {
         failure = { error };
         throw new Error(`Context ${event} failed.`);

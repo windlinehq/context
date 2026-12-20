@@ -9,7 +9,7 @@ import {
   type PromptSection,
   type SkillSummary,
 } from "@windline/sdk";
-import { estimateTokens, resolveReserve, validateBudgetConfig, type BudgetConfig } from "./budget.js";
+import { defaults, resolveReserve, validateBudgetConfig, type BudgetConfig } from "./budget.js";
 
 type PromptEntry = ContextEntryInput & { caller: string; cacheHint: ContextSectionCacheHint };
 type PromptFile = InstructionFileInfo & { content: string; promptId?: string };
@@ -20,7 +20,7 @@ interface Candidate extends PromptSection {
   render?: ContextEntryInput["render"];
 }
 
-function sectionFromFile(file: PromptFile, index: number, config: BudgetConfig): Candidate {
+function sectionFromFile(file: PromptFile, index: number, bytesPerToken: number): Candidate {
   const id = file.promptId ?? (file.scope === "user" ? "persona" : file.path);
   const bytes = Buffer.byteLength(file.content, "utf8");
   return {
@@ -33,13 +33,15 @@ function sectionFromFile(file: PromptFile, index: number, config: BudgetConfig):
     source: file.path,
     caller: "builtin",
     bytes,
-    estimatedTokens: estimateTokens(file.content, config),
+    estimatedTokens: Math.ceil(bytes / bytesPerToken),
     isFile: true,
   };
 }
 
-function sectionFromEntry(entry: PromptEntry, config: BudgetConfig): Candidate {
-  const content = entry.render === undefined ? entry.content! : "";
+function sectionFromEntry(entry: PromptEntry, bytesPerToken: number): Candidate {
+  const isDynamic = entry.render !== undefined;
+  const content = isDynamic ? "" : entry.content!;
+  const bytes = isDynamic ? 0 : Buffer.byteLength(content, "utf8");
   return {
     id: entry.id,
     priority: entry.priority,
@@ -48,10 +50,10 @@ function sectionFromEntry(entry: PromptEntry, config: BudgetConfig): Candidate {
     cacheHint: entry.cacheHint,
     source: entry.caller,
     caller: entry.caller,
-    bytes: Buffer.byteLength(content, "utf8"),
-    estimatedTokens: estimateTokens(content, config),
+    bytes,
+    estimatedTokens: isDynamic ? 0 : Math.ceil(bytes / bytesPerToken),
     isFile: false,
-    ...(entry.render === undefined ? {} : { render: entry.render }),
+    ...(isDynamic ? { render: entry.render } : {}),
   };
 }
 
@@ -99,11 +101,12 @@ function usageFor(sections: Candidate[]): ContextBudgetEntryUsage[] {
   }));
 }
 
-function overflowingId(sections: Candidate[], availableTokens: number, config: BudgetConfig): string {
+function overflowingId(sections: Candidate[], availableTokens: number, bytesPerToken: number): string {
   let bytes = 0;
-  for (const [index, section] of sections.entries()) {
+  for (let index = 0; index < sections.length; index++) {
+    const section = sections[index]!;
     bytes += section.bytes + (index === 0 ? 0 : 2); // Two newlines between sections.
-    if (Math.ceil(bytes / (config.bytesPerToken ?? 4)) > availableTokens) return section.id;
+    if (Math.ceil(bytes / bytesPerToken) > availableTokens) return section.id;
   }
   return sections.at(-1)?.id ?? "system";
 }
@@ -117,17 +120,19 @@ export async function buildPrompt(
   config: BudgetConfig,
 ): Promise<BuiltPrompt> {
   validateBudgetConfig(config);
+  const bytesPerToken = config.bytesPerToken ?? defaults.bytesPerToken;
   const candidates = files.map((file, index) => {
     if (typeof file.content !== "string") throw new TypeError(`Instruction file ${JSON.stringify(file.path)} content must be a string.`);
     if (file.scope !== "user" && file.scope !== "project" && file.scope !== "rule") {
       throw new TypeError(`Instruction file ${JSON.stringify(file.path)} has an invalid scope.`);
     }
     if (typeof file.path !== "string" || file.path.trim() === "") throw new TypeError("Instruction file path must be non-empty.");
-    return sectionFromFile(file, index, config);
+    return sectionFromFile(file, index, bytesPerToken);
   });
 
   if (skills.length > 0) {
     const skillText = ["Available skills:", ...skills.map(skill => `- ${skill.name}: ${skill.description}`)].join("\n");
+    const skillBytes = Buffer.byteLength(skillText, "utf8");
     candidates.push({
       id: "skillindex",
       priority: files.length,
@@ -135,12 +140,12 @@ export async function buildPrompt(
       cacheHint: "static",
       source: "builtin",
       caller: "builtin",
-      bytes: Buffer.byteLength(skillText, "utf8"),
-      estimatedTokens: estimateTokens(skillText, config),
+      bytes: skillBytes,
+      estimatedTokens: Math.ceil(skillBytes / bytesPerToken),
       isFile: false,
     });
   }
-  candidates.push(...entries.map(entry => sectionFromEntry(entry, config)));
+  for (const entry of entries) candidates.push(sectionFromEntry(entry, bytesPerToken));
 
   const winners = resolveCollisions(candidates).sort(compareSections);
   const resolved = await Promise.all(winners.map(async candidate => {
@@ -151,11 +156,12 @@ export async function buildPrompt(
       throw new TypeError(`Context entry ${JSON.stringify(candidate.id)} renderer must return a string or null.`);
     }
     if (rendered === null) return null;
+    const bytes = Buffer.byteLength(rendered, "utf8");
     return {
       ...candidate,
       content: rendered,
-      bytes: Buffer.byteLength(rendered, "utf8"),
-      estimatedTokens: estimateTokens(rendered, config),
+      bytes,
+      estimatedTokens: Math.ceil(bytes / bytesPerToken),
       render: undefined,
     };
   }));
@@ -165,7 +171,7 @@ export async function buildPrompt(
   if (perFileLimit !== undefined) {
     const oversizedFile = sections.find(section => section.isFile && section.bytes > perFileLimit);
     if (oversizedFile) {
-      const limitTokens = Math.floor(perFileLimit / (config.bytesPerToken ?? 4));
+      const limitTokens = Math.floor(perFileLimit / bytesPerToken);
       const usage = usageFor([oversizedFile]);
       throw new ContextBudgetError({
         message: `Instruction file exceeds the configured per-file limit of ${perFileLimit} bytes.`,
@@ -177,15 +183,17 @@ export async function buildPrompt(
     }
   }
 
+  let totalBytes = sections.length > 1 ? (sections.length - 1) * 2 : 0;
+  for (const section of sections) totalBytes += section.bytes;
   const rendered = sections.map(section => section.content).join("\n\n");
-  const totalEstimatedTokens = estimateTokens(rendered, config);
+  const totalEstimatedTokens = Math.ceil(totalBytes / bytesPerToken);
   const availableTokens = availablePromptTokens(req, config);
   if (availableTokens !== undefined && totalEstimatedTokens > availableTokens) {
     throw new ContextBudgetError({
       message: `Assembled system prompt requires ${totalEstimatedTokens} tokens, exceeding the available ${availableTokens}.`,
       neededTokens: totalEstimatedTokens,
       availableTokens,
-      offendingEntryId: overflowingId(sections, availableTokens, config),
+      offendingEntryId: overflowingId(sections, availableTokens, bytesPerToken),
       entries: usageFor(sections),
     });
   }

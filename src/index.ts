@@ -70,7 +70,7 @@ const scope: ContextScopeProvider = {
       return [prompt, {
         sectionCount: prompt.sections.length, sectionIds: prompt.sections.map(section => section.id),
         estimatedTokens: prompt.estimatedTokens, loadedFileCount: prompt.loadedFiles.length,
-        loadedFiles: prompt.loadedFiles,
+        loadedFiles: [...prompt.loadedFiles],
       }];
     });
   },
@@ -124,7 +124,7 @@ const scope: ContextScopeProvider = {
     return guarded(state.context, "EntryAdd", data, () => {
       checkOwner(state, call.caller);
       const result = state.registry.addEntry(call.caller, entry);
-      return [result, result];
+      return [result, { ...result }];
     });
   },
   removeEntry(call, id) {
@@ -155,7 +155,7 @@ const scope: ContextScopeProvider = {
       const previous = state.registry.version;
       const result = state.registry.addTransformRule(call.caller, rule);
       await notify(state, previous, { caller, reason: "added", ruleId: result.id });
-      return [result, result];
+      return [result, { ...result }];
     });
   },
   async removeTransformRule(call, id) {
