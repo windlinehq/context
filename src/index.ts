@@ -19,7 +19,7 @@ interface State {
   context: PluginContext;
   readonly config: Config;
   registry: Registry;
-  departed: Set<string>;
+  ownerGenerations: Map<string, number>;
 }
 
 let active: State | undefined;
@@ -32,9 +32,10 @@ function authorize({ caller }: CallInfo, permission: string) {
   return active;
 }
 
-function checkOwner(state: State, caller: string) {
-  // A plugin can depart while pre-hooks are running.
-  if (state !== active || state.departed.has(pluginPrincipal(caller))) {
+function checkOwner(state: State, caller: string, generation: number) {
+  // A plugin can depart and reload while pre-hooks are running.
+  const principal = pluginPrincipal(caller);
+  if (state !== active || (state.ownerGenerations.get(principal) ?? 0) !== generation) {
     throw new Error("Registration owner is inactive.");
   }
 }
@@ -115,6 +116,8 @@ const scope: ContextScopeProvider = {
   },
   addEntry(call, input) {
     const state = authorize(call, permissions.entriesWrite);
+    const principal = pluginPrincipal(call.caller);
+    const generation = state.ownerGenerations.get(principal) ?? 0;
     const entry = schemas.entryInput.parse(input);
     const dynamic = entry.render !== undefined;
     const data = {
@@ -122,7 +125,7 @@ const scope: ContextScopeProvider = {
       dynamic, cacheHint: entry.cacheHint ?? (dynamic ? "dynamic" as const : "static" as const),
     };
     return guarded(state.context, "EntryAdd", data, () => {
-      checkOwner(state, call.caller);
+      checkOwner(state, call.caller, generation);
       const result = state.registry.addEntry(call.caller, entry);
       return [result, { ...result }];
     });
@@ -144,6 +147,7 @@ const scope: ContextScopeProvider = {
   },
   addTransformRule(call, input) {
     const state = authorize(call, permissions.transformsWrite);
+    const generation = state.ownerGenerations.get(pluginPrincipal(call.caller)) ?? 0;
     const rule = schemas.ruleInput.parse(input);
     const caller = pluginPrincipal(call.caller);
     return guarded(state.context, "TransformRuleAdd", {
@@ -151,7 +155,7 @@ const scope: ContextScopeProvider = {
       targets: rule.targets ?? ["user", "toolResult"], onLimit: rule.onLimit ?? "skip",
       hasMaxInputBytes: rule.maxInputBytes !== undefined,
     }, async () => {
-      checkOwner(state, call.caller);
+      checkOwner(state, call.caller, generation);
       const previous = state.registry.version;
       const result = state.registry.addTransformRule(call.caller, rule);
       await notify(state, previous, { caller, reason: "added", ruleId: result.id });
@@ -170,13 +174,15 @@ const scope: ContextScopeProvider = {
 async function departed(end: EventEnd) {
   if (!active) return;
   const { plugin, reason } = end.envelope.data as PluginLifecycleEvent;
-  const { registry } = active;
-  active.departed.add(`plugin:${plugin}`);
+  const principal = `plugin:${plugin}`;
+  const state = active;
+  const { registry } = state;
+  state.ownerGenerations.set(principal, (state.ownerGenerations.get(principal) ?? 0) + 1);
   const previous = registry.version;
   registry.cleanup(`plugin:${plugin}`);
   // During global shutdown Core revokes every handle before sending unload events.
   if (reason !== "Core stopped.") {
-    await notify(active, previous, { caller: `plugin:${active.context.name}`, reason: "plugin_cleanup", affectedPlugin: plugin });
+    await notify(state, previous, { caller: `plugin:${state.context.name}`, reason: "plugin_cleanup", affectedPlugin: plugin });
   }
 }
 
@@ -203,7 +209,7 @@ export default {
       context,
       get config() { return context.config.get() as unknown as Config; },
       registry,
-      departed: new Set(),
+      ownerGenerations: new Map(),
     };
   },
   unload() {

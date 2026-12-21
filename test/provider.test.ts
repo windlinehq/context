@@ -183,6 +183,53 @@ test("an unloading plugin cannot leave a pending registration behind", () =>
     expect(await consumer.scope("context@1").call("listEntries")).toEqual([]);
   }));
 
+test("a same-name reload can register during init while stale calls stay revoked", () => {
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+
+  return withRuntime(async ({ core, home, consumer, writer, policy }) => {
+    provision(core, consumer.name, "context.prompt.read");
+    provision(core, writer.name, "context.entries.write");
+
+    let delayNextEntry = true;
+    policy.edit = async envelope => {
+      if (envelope.event === "EntryAdd" && delayNextEntry) {
+        delayNextEntry = false;
+        started.resolve();
+        await resume.promise;
+      }
+    };
+    const stale = writer.scope("context@1").call("addEntry", {
+      id: "from-reloaded-plugin", priority: 1, content: "stale",
+    });
+    await started.promise;
+
+    await core.mia(writer.name, "registration hook stalled");
+    await core.unload(writer.name);
+    await writeFile(join(home, "plugins", writer.name, "index.js"), `
+      export default {
+        async init(context) {
+          await context.scope("context@1").call("addEntry", {
+            id: "from-reloaded-plugin", priority: 1, content: "reloaded instance",
+          });
+        },
+      };
+    `);
+    await core.load(writer.name);
+    resume.resolve();
+
+    await expect(stale).rejects.toThrow("inactive");
+    expect(await consumer.scope("context@1").call("listEntries")).toEqual([
+      expect.objectContaining({ id: "from-reloaded-plugin", caller: `plugin:${writer.name}` }),
+    ]);
+    const prompt = await consumer.scope("context@1").call("buildSystemPrompt", {
+      sessionId: "s", projectId: "project", ownerUserId: "owner", workspaceDir: "",
+    }) as BuiltPrompt;
+    expect(prompt.rendered).toContain("reloaded instance");
+    expect(prompt.rendered).not.toContain("stale");
+  });
+});
+
 test("read_skill uses the caller permission, workspace and existing skill boundary", () =>
   withRuntime(async ({ core, consumer, home, events }) => {
     const dir = join(home, "skills", "demo");
