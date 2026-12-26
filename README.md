@@ -40,6 +40,10 @@ If the principal is unattached, provision Agent's service account first. Other c
 
 Context configuration lives in Core's `config.toml`. The Core config editor exposes the fields marked editable in `windline.json`; grant trusted users `config.plugins.windline-context.read` to view them and `config.plugins.windline-context.write` to change them. Changes apply after Save. Fields marked for restart, currently `maxInputBytes`, remain pending until Core restarts. Configuration edits do not modify `persona.md` or other source files.
 
+Run `windline plugin context setup` in a terminal, or choose **setup** from `windline plugin context`. You can keep the current persona, use `persona.md`, or disable the persona. Switching an inline persona to file mode or disabling it removes the inline text on save. You can also keep the current default project instruction patterns, use the built-in root files `AGENTS.md` and `CLAUDE.md`, or disable the default project instruction files. Per-project overrides still take precedence. Review the preview and confirm to save.
+
+Core applies these defaults to future prompts. Run `windline config validate` to check the saved file. For usage, run `windline plugin context setup --help`.
+
 The optional `persona` value replaces `persona.md`; set it to an empty string to suppress that file, or remove the key to use `persona.md` again. Live edits apply to the next Context request. The `global` and `project` tables select instruction files, rules and skill directories:
 
 Scoped config contexts may override the project source settings `project`, `instructionGlobs`, `projectInstructionGlobs`, `ruleDirs` and `skillDirs` through `context.config.run(...)`. Those values apply to calls inside that run and do not change `config.toml`. Persona, global sources and prompt budgets remain installation-wide.

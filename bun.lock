@@ -5,7 +5,7 @@
     "": {
       "name": "@windline/context",
       "dependencies": {
-        "@windline/sdk": "0.6.0",
+        "@windline/sdk": "0.7.1",
         "re2-wasm": "^1.0.2",
         "zod": "^4",
       },
@@ -23,7 +23,7 @@
 
     "@windline/core": ["@windline/core@link:../core", { "bin": { "windline": "./bin/windline.ts" } }],
 
-    "@windline/sdk": ["@windline/sdk@0.6.0", "", {}, "sha512-RHgTcPUkyQ+TxzBs9ifhisfW/U5yO0HyDYrg7i1Bjy9nPVeumgzjNGGbWHxbcvE+3TndYGbzw46O03gtPzPElA=="],
+    "@windline/sdk": ["@windline/sdk@0.7.1", "", {}, "sha512-LYvR9QboX+DSJVF3gTE5jbKWbhboQDoMwJEKAPgbzAZOpUXxmzzdakXmIqA+XySbLOO7poMyIlX2HO+4KOwRKw=="],
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 

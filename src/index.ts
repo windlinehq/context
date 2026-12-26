@@ -6,6 +6,7 @@ import {
   type CallInfo, type ContextScopeProvider, type ContextTransformRulesChangedEvent,
   type EventEnd, type PluginContext, type PluginDefinition, type PluginLifecycleEvent,
 } from "@windline/sdk";
+import { run } from "./cli.js";
 import { computeBudget, estimateTokens, getCompactionPrompt } from "./budget.js";
 import { instructions } from "./discovery.js";
 import { guarded } from "./events.js";
@@ -187,6 +188,7 @@ async function departed(end: EventEnd) {
 }
 
 export default {
+  run,
   config: { validate: validateConfig },
   scopes: { [CONTEXT_SCOPE_REF]: scope, "tools@1": skillTool(scope) },
   editableFields: { ...TOOLS_EDITABLE_FIELDS, ...CONTEXT_EDITABLE_FIELDS },
