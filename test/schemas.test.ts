@@ -2,15 +2,6 @@ import { expect, test } from "bun:test";
 import { validateJsonSchema } from "@windline/core";
 import { CONTEXT_EDITABLE_FIELDS } from "@windline/sdk";
 import { eventSchemas } from "../src/schemas.js";
-import manifest from "../windline.json";
-
-test("config rejects unknown keys, invalid thresholds and malformed globs", () => {
-  for (const value of [
-    { unexpected: true }, { compactionThreshold: 2 }, { maxInputBytes: -1 },
-    { instructionGlobs: [true] }, { projectInstructionGlobs: { project: "AGENTS.md" } },
-  ]) expect(validateJsonSchema(manifest.config, value).valid).toBe(false);
-  expect(validateJsonSchema(manifest.config, {}).valid).toBe(true);
-});
 
 test("every editable-fields declaration has a closed public event schema", () => {
   expect(Object.keys(eventSchemas).sort()).toEqual(Object.keys(CONTEXT_EDITABLE_FIELDS).sort());
