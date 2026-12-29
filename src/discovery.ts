@@ -101,20 +101,6 @@ async function instructionMatches(base: string, pattern: string, explicit: boole
   return root ? scanGlob(root, glob) : [];
 }
 
-export async function readPersona(dataDir: string) {
-  const root = await existingDirectory(dataDir);
-  if (!root) return;
-  const path = await confinedPath(root, resolve(root, "persona.md"));
-  if (!path) return;
-  try {
-    const raw = await readFile(path);
-    return { path, raw };
-  } catch (error) {
-    if (isMissingPathError(error)) return;
-    throw error;
-  }
-}
-
 interface LoadedFileItem {
   path: string;
   scope: InstructionFileInfo["scope"];
